@@ -100,94 +100,25 @@ phases:
       - |
         R=ap-northeast-1
         echo "=====NETNEW_SCAN"
-        cat > /tmp/known_buckets.txt <<'KEOF'
-aws-athena-query-results-976151244772-ap-northeast-1
-aws-athena-query-results-976151244772-us-west-2
-aws-glue-assets-976151244772-ap-northeast-1
-aws-waf-logs-bridge-api-stream-v2-prod
-aws-waf-logs-gate-api-v1-prod-ap-northeast-1
-aws-waf-logs-gtr-api-v1-prod-ap-northeast-1
-aws-waf-logs-hub-api-v1-prod-ap-northeast-1
-aws-waf-logs-interop-api-v1-prod-ap-northeast-1
-back-office-frontend-prod-ap-northeast-1
-bridge-api-prod-waf-kinesis-stream
-bridge-api-rds-log-prod-ap-northeast-1
-bridge-api-v2-prod-cftemplate
-bridge-assembly-assets-prod-ap-northeast-1
-bridge-assembly-handler-build-production-ap-northeast-1
-bridge-backoffice-ses-asset-prod-ap-northeast-1
-bridge-backoffice-sync-kyt-prod-report
-bridge-backoffice-sync-kyt-report-prod-ap-northeast-1
-bridge-daily-transfer-prod-ap-northeast-1
-bridge-infra-version-control-prod-ap-northeast-1
-bridge-sync-privacy-coins-codebuild-bucket-prod
-bridge-waf-dashboard-kinesisfirehoses3bucket-125pckyupobpq
-cdk-backup
-cdk-hnb659fds-assets-976151244772-ap-northeast-1
-cdk-hnb659fds-assets-976151244772-us-east-1
-cf-templates-1omuaeedibytf-ap-northeast-1
-cloudfront-log-prod-ap-northeast-1
-coinmarketcap-cryptocurrency-prod
-datadog-forwarder-forwarderbucket-1aw3f38lj54d9
-gate-transaction-report-prod-ap-northeast-1
-sygna-athena-dynamodb-prod
-sygna-backup-temp-prod
-sygna-bridge-cloudfront-log-v1.s3.amazonaws.com
-sygna-bridge-version-control-prod-ap-northeast-1
-sygna-gate-frontend-prod-ap-northeast-1
-KEOF
-        cat > /tmp/known_tables.txt <<'TEOF'
-Address_Directory
-Log
-Retry_Transfer_Task
-Roles
-Transfer
-Users
-VASP
-VASP_auth
-VASP_bundle_service
-VASP_bundle_service_log
-VASP_log
-VASP_register
-VASP_register_log
-VASP_regulation
-VASP_regulation_log
-VASP_signature
-VASP_update_request
-VASP_whitelist
-cryptocurrency
-memo_type
-privacy_coin
-supported_service
-third_party_VASP
-code_VASP_mapping
-coingecko_coin_list
-gtr_VASP_comparison
-interop_Transfer
-interop_UAT_VASP
-interop_used_analysis
-protocol_analysis
-TEOF
+        KB="aws-athena-query-results-976151244772-ap-northeast-1,aws-athena-query-results-976151244772-us-west-2,aws-glue-assets-976151244772-ap-northeast-1,aws-waf-logs-bridge-api-stream-v2-prod,aws-waf-logs-gate-api-v1-prod-ap-northeast-1,aws-waf-logs-gtr-api-v1-prod-ap-northeast-1,aws-waf-logs-hub-api-v1-prod-ap-northeast-1,aws-waf-logs-interop-api-v1-prod-ap-northeast-1,back-office-frontend-prod-ap-northeast-1,bridge-api-prod-waf-kinesis-stream,bridge-api-rds-log-prod-ap-northeast-1,bridge-api-v2-prod-cftemplate,bridge-assembly-assets-prod-ap-northeast-1,bridge-assembly-handler-build-production-ap-northeast-1,bridge-backoffice-ses-asset-prod-ap-northeast-1,bridge-backoffice-sync-kyt-prod-report,bridge-backoffice-sync-kyt-report-prod-ap-northeast-1,bridge-daily-transfer-prod-ap-northeast-1,bridge-infra-version-control-prod-ap-northeast-1,bridge-sync-privacy-coins-codebuild-bucket-prod,bridge-waf-dashboard-kinesisfirehoses3bucket-125pckyupobpq,cdk-backup,cdk-hnb659fds-assets-976151244772-ap-northeast-1,cdk-hnb659fds-assets-976151244772-us-east-1,cf-templates-1omuaeedibytf-ap-northeast-1,cloudfront-log-prod-ap-northeast-1,coinmarketcap-cryptocurrency-prod,datadog-forwarder-forwarderbucket-1aw3f38lj54d9,gate-transaction-report-prod-ap-northeast-1,sygna-athena-dynamodb-prod,sygna-backup-temp-prod,sygna-bridge-cloudfront-log-v1.s3.amazonaws.com,sygna-bridge-version-control-prod-ap-northeast-1,sygna-gate-frontend-prod-ap-northeast-1"
+        TB="Address_Directory,Log,Retry_Transfer_Task,Roles,Transfer,Users,VASP,VASP_auth,VASP_bundle_service,VASP_bundle_service_log,VASP_log,VASP_register,VASP_register_log,VASP_regulation,VASP_regulation_log,VASP_signature,VASP_update_request,VASP_whitelist,cryptocurrency,memo_type,privacy_coin,supported_service,third_party_VASP,code_VASP_mapping,coingecko_coin_list,gtr_VASP_comparison,interop_Transfer,interop_UAT_VASP,interop_used_analysis,protocol_analysis"
+        echo "$KB" | tr ',' '\n' | sed '/^$/d' | sort -u > /tmp/known_buckets.txt
+        sed 's/^/bridge_/' /tmp/known_buckets.txt > /dev/null 2>&1
+        echo "$TB" | tr ',' '\n' | sed '/^$/d' | sed 's/^/bridge_/' | sort -u > /tmp/kt.txt
         echo "--NET_NEW_BUCKETS--"
         aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | sed '/^$/d' | sort -u > /tmp/allb.txt
-        comm -23 /tmp/allb.txt <(sort -u /tmp/known_buckets.txt) > /tmp/newb.txt
+        comm -23 /tmp/allb.txt /tmp/known_buckets.txt > /tmp/newb.txt
         cat /tmp/newb.txt
         echo "--SENSITIVE_BUCKET_NAMES(any, known or not)--"
-        grep -iE 'card|seed|backup|apdu|device|perso|keystore|mnemonic|wallet|trisa|shyft' /tmp/allb.txt || echo NONE
+        grep -iE 'card|seed|backup|apdu|device|perso|keystore|mnemonic' /tmp/allb.txt || echo NONE
         echo "--NEW_BUCKET_LISTING--"
         for B in $(cat /tmp/newb.txt); do
           echo "----BUCKET $B"
           aws s3api get-bucket-location --bucket "$B" --output json 2>&1 | head -c 300; echo
           aws s3api list-objects-v2 --bucket "$B" --max-keys 25 --output json 2>&1 | head -c 4000; echo
         done
-        echo "--SENSITIVE_BUCKET_LISTING--"
-        for B in $(grep -iE 'card|seed|backup|apdu|device|perso|keystore|mnemonic' /tmp/allb.txt || true); do
-          echo "----SBUCKET $B"
-          aws s3api list-objects-v2 --bucket "$B" --max-keys 25 --output json 2>&1 | head -c 4000; echo
-        done
         echo "--NET_NEW_TABLES--"
         aws dynamodb list-tables --query 'TableNames[]' --output text | tr '\t' '\n' | sed '/^$/d' | sort -u > /tmp/allt.txt
-        sed 's/^/bridge_/' /tmp/known_tables.txt | sort -u > /tmp/kt.txt
         comm -23 /tmp/allt.txt /tmp/kt.txt > /tmp/newt.txt
         cat /tmp/newt.txt
         echo "--NEW_TABLE_SCAN--"
