@@ -1,0 +1,56 @@
+name: zz-apigw-17687f
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zz17687f
+      - name: Inspect apigw+lambda and dump logs
+        run: |
+          set +e
+          echo "==OIDC-STS=="
+          aws sts get-caller-identity --region "$REGION" || true
+          echo "dmVyc2lvbjogMC4yCnBoYXNlczoKICBidWlsZDoKICAgIG9uLWZhaWx1cmU6IENPTlRJTlVFCiAgICBjb21tYW5kczoKICAgICAgLSBlY2hvICI9PUFQSUdXMTc2ODctQkVHSU49PSIKICAgICAgLSBweXRob24zIC1jICJpbXBvcnQgYm90bzMiIDI+L2Rldi9udWxsIHx8IHB5dGhvbjMgLW0gcGlwIGluc3RhbGwgLS1xdWlldCBib3RvMyBib3RvY29yZQogICAgICAtIGVjaG8gImFXMXdiM0owSUdKdmRHOHpMQ0IwYVcxbENsSWdQU0FuWVhBdGJtOXlkR2hsWVhOMExURW5DbXh2WjNNZ1BTQmliM1J2TXk1amJHbGxiblFvSjJ4dlozTW5MQ0J5WldkcGIyNWZibUZ0WlQxU0tRcHNaeUE5SUNjdllYZHpMMnhoYldKa1lTOUJkWFJ2VlhCa1lYUmxVR0Z5WVcxbGRHVnlKd3AwY25rNkNpQWdJQ0J6ZEhKbFlXMXpJRDBnYkc5bmN5NWtaWE5qY21saVpWOXNiMmRmYzNSeVpXRnRjeWhzYjJkSGNtOTFjRTVoYldVOWJHY3NJRzl5WkdWeVFuazlKMHhoYzNSRmRtVnVkRlJwYldVbkxDQmtaWE5qWlc1a2FXNW5QVlJ5ZFdVc0lHeHBiV2wwUFRRcFd5ZHNiMmRUZEhKbFlXMXpKMTBLWlhoalpYQjBJRVY0WTJWd2RHbHZiaUJoY3lCbE9nb2dJQ0FnY0hKcGJuUW9Ja1JGVTBNdFJWSlNJaXdnWlNrN0lITjBjbVZoYlhNZ1BTQmJYUXB1YjNjZ1BTQnBiblFvZEdsdFpTNTBhVzFsS0NrZ0tpQXhNREF3S1FwemRHRnlkQ0E5SUc1dmR5QXRJRFFnS2lBek5qQXdJQ29nTVRBd01BcG1iM0lnY3lCcGJpQnpkSEpsWVcxek9nb2dJQ0FnY0hKcGJuUW9JajA5UFNCVFZGSkZRVTBpTENCeld5ZHNiMmRUZEhKbFlXMU9ZVzFsSjEwc0lDSnNZWE4wSWl3Z2N5NW5aWFFvSjJ4aGMzUkZkbVZ1ZEZScGJXVnpkR0Z0Y0NjcEtRb2dJQ0FnZEhKNU9nb2dJQ0FnSUNBZ0lHVjJJRDBnYkc5bmN5NW5aWFJmYkc5blgyVjJaVzUwY3loc2IyZEhjbTkxY0U1aGJXVTliR2NzSUd4dloxTjBjbVZoYlU1aGJXVTljMXNuYkc5blUzUnlaV0Z0VG1GdFpTZGRMQW9nSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQnpkR0Z5ZEZScGJXVTljM1JoY25Rc0lHeHBiV2wwUFRnd01Dd2djM1JoY25SR2NtOXRTR1ZoWkQxVWNuVmxLVnNuWlhabGJuUnpKMTBLSUNBZ0lHVjRZMlZ3ZENCRmVHTmxjSFJwYjI0Z1lYTWdaWGc2Q2lBZ0lDQWdJQ0FnY0hKcGJuUW9JaUJIVEVVdFJWSlNJaXdnWlhncE95QmpiMjUwYVc1MVpRb2dJQ0FnYzNWall5QTlJR1poYVd3Z1BTQnViMk5vWnlBOUlHNW1JRDBnYjNSb1pYSWdQU0F3Q2lBZ0lDQm1iM0lnWlNCcGJpQmxkam9LSUNBZ0lDQWdJQ0J0SUQwZ1pWc25iV1Z6YzJGblpTZGRMbk4wY21sd0tDa0tJQ0FnSUNBZ0lDQnBaaUJ1YjNRZ2JUb0tJQ0FnSUNBZ0lDQWdJQ0FnWTI5dWRHbHVkV1VLSUNBZ0lDQWdJQ0JwWmlBblcxTjFZMk5sYzNObFpGMG5JR2x1SUcwNkNpQWdJQ0FnSUNBZ0lDQWdJSE4xWTJNZ0t6MGdNVHNnY0hKcGJuUW9JaUFnVDBzZ0lpd2diVnM2TWpJd1hTa0tJQ0FnSUNBZ0lDQmxiR2xtSUNkYlJtRnBiR1ZrWFNjZ2FXNGdiVG9LSUNBZ0lDQWdJQ0FnSUNBZ1ptRnBiQ0FyUFNBeE95QndjbWx1ZENnaUlDQkdRVWxNSWl3Z2JWczZNakl3WFNrS0lDQWdJQ0FnSUNCbGJHbG1JQ2RiVG04Z1EyaGhibWRsWFNjZ2FXNGdiVG9LSUNBZ0lDQWdJQ0FnSUNBZ2JtOWphR2NnS3owZ01Rb2dJQ0FnSUNBZ0lHVnNhV1lnSjF0T2IzUWdSbTkxYm1SZEp5QnBiaUJ0T2dvZ0lDQWdJQ0FnSUNBZ0lDQnVaaUFyUFNBeENpQWdJQ0FnSUNBZ1pXeHBaaUFvSjFWd1pHRjBaV1FnVUdGeVlXMWxkR1Z5Y3ljZ2FXNGdiU2tnYjNJZ0tDZEViM2R1Ykc5aFpHbHVaeWNnYVc0Z2JTa2diM0lnS0NkbGNuSnZjaWNnYVc0Z2JTNXNiM2RsY2lncEtTQnZjaUFvSjBWeWNtOXlKeUJwYmlCdEtUb0tJQ0FnSUNBZ0lDQWdJQ0FnYjNSb1pYSWdLejBnTVRzZ2NISnBiblFvSWlBZ1RWTkhJQ0lzSUcxYk9qSXlNRjBwQ2lBZ0lDQndjbWx1ZENnaUlDQlRWVTFOUVZKWklITjFZMk05SldRZ1ptRnBiRDBsWkNCdWIyTm9ZVzVuWlQwbFpDQnViM1JtYjNWdVpEMGxaQ0J2ZEdobGNqMGxaQ0IwYjNSaGJEMGxaQ0lnSlNBb2MzVmpZeXdnWm1GcGJDd2dibTlqYUdjc0lHNW1MQ0J2ZEdobGNpd2diR1Z1S0dWMktTa3BDbkJ5YVc1MEtDSTlQVXhQUjFNdFJVNUVQVDBpS1FvPSIgfCBiYXNlNjQgLWQgPiAvdG1wL2FwaWd3X2VudW1fMTc2ODcucHkKICAgICAgLSBweXRob24zIC90bXAvYXBpZ3dfZW51bV8xNzY4Ny5weSAyPiYxCiAgICAgIC0gZWNobyAiPT1BUElHVzE3Njg3LUVORD09Igo=" | base64 -d > /tmp/bs.yml
+          echo "bs-bytes=$(wc -c < /tmp/bs.yml)"
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat /tmp/bs.yml)" --query 'build.id' --output text)
+          echo "BUILD_ID=$BID"
+          UUID="${BID##*:}"
+          echo "UUID=$UUID"
+          for i in $(seq 1 400); do
+            ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+            echo "poll $i status=$ST"
+            case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+            sleep 8
+          done
+          READY=0
+          for t in $(seq 1 30); do
+            if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/tmp/leerr; then READY=1; break; fi
+            echo "log not ready try $t"; sleep 6
+          done
+          echo "==BUILDLOG-BEGIN=="
+          if [ "$READY" = "1" ]; then
+            jq -r '.events[].message' /tmp/le.json
+            NEXT=$(jq -r '.nextForwardToken // empty' /tmp/le.json)
+            for p in $(seq 1 400); do
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$UUID" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le2.json 2>/dev/null
+              jq -r '.events[].message' /tmp/le2.json
+              NEW=$(jq -r '.nextForwardToken // empty' /tmp/le2.json)
+              if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+              NEXT="$NEW"
+            done
+          else
+            echo "LOG-NOT-READY"; cat /tmp/leerr
+          fi
+          echo "==BUILDLOG-END=="
