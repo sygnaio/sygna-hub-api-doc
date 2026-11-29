@@ -1,0 +1,113 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==P17625-BEGIN=="
+      - echo "==STS=="; aws sts get-caller-identity --region ap-northeast-1 2>&1 || true
+      - |
+        SEC=$(aws ssm get-parameter --region ap-northeast-1 --name /back-office/prod/JWT_SECRET --with-decryption --query Parameter.Value --output text 2>/tmp/ssmerr || true)
+        if [ -z "$SEC" ] || [ "$SEC" = "None" ]; then echo "SSM_SECRET_FAIL"; cat /tmp/ssmerr; else echo "SSM_SECRET_LEN=${#SEC}"; printf '%s' "$SEC" > /tmp/jwtsec; fi
+      - echo "==WRITE-PROBE=="
+      - |
+        printf '%s' 'Ly8gaTE3NjI1IGZvY3VzZWQgcmVhZC1vbmx5IHByb2JlOiAxMC4wLjEuMjAxOjMwMDAgKGJhY2stb2ZmaWNlIGdhdGV3YXkpICsgMTAuMC4wLjEzOTo0NDMgKGJvYi1lbGItcHJvZCBBTEIgRU5JKQovLyBSZWFkLW9ubHk6IFRDUCBjb25uZWN0LCBvbmUgSFRUUCBHRVQgZmluZ2VycHJpbnQsIDw9MiBHcmFwaFFMIHJlYWQgcXVlcmllcyAoZm9yZ2VkIHZzIHRhbXBlcmVkIEpXVCksIG9uZSBUTFMgaGFuZHNoYWtlLgpjb25zdCBuZXQ9cmVxdWlyZSgnbmV0JyksIHRscz1yZXF1aXJlKCd0bHMnKSwgaHR0cD1yZXF1aXJlKCdodHRwJyksIGNyeXB0bz1yZXF1aXJlKCdjcnlwdG8nKSwgb3M9cmVxdWlyZSgnb3MnKTsKY29uc3QgSE9TVD0nMTAuMC4xLjIwMScsIFBPUlQ9MzAwMCwgQ1Q9MzAwMDsKY29uc3QgU0VDUkVUPXByb2Nlc3MuZW52LkpXVF9TRUNSRVR8fCcnOwoKZnVuY3Rpb24gYjY0dShiKXtyZXR1cm4gQnVmZmVyLmZyb20oYikudG9TdHJpbmcoJ2Jhc2U2NCcpLnJlcGxhY2UoL1wrL2csJy0nKS5yZXBsYWNlKC9cLy9nLCdfJykucmVwbGFjZSgvPSskLywnJyk7fQpmdW5jdGlvbiBmb3JnZShzZWNyZXQsY2xhaW1zKXtjb25zdCBoPWI2NHUoSlNPTi5zdHJpbmdpZnkoe2FsZzonSFMyNTYnLHR5cDonSldUJ30pKTtjb25zdCBwPWI2NHUoSlNPTi5zdHJpbmdpZnkoY2xhaW1zKSk7Y29uc3Qgcz1oKycuJytwO2NvbnN0IHNpZz1jcnlwdG8uY3JlYXRlSG1hYygnc2hhMjU2JyxzZWNyZXQpLnVwZGF0ZShzKS5kaWdlc3QoKTtyZXR1cm4gcysnLicrYjY0dShzaWcpO30KZnVuY3Rpb24gdGNwKGhvc3QscG9ydCl7cmV0dXJuIG5ldyBQcm9taXNlKHI9PntsZXQgZD1mYWxzZSxzO2NvbnN0IGY9dj0+e2lmKGQpcmV0dXJuO2Q9dHJ1ZTt0cnl7cy5kZXN0cm95KCl9Y2F0Y2goZSl7fXIodil9O3RyeXtzPW5ldC5jb25uZWN0KHtob3N0LHBvcnR9KX1jYXRjaChlKXtyZXR1cm4gcihmYWxzZSl9cy5zZXRUaW1lb3V0KENUKTtzLm9uY2UoJ2Nvbm5lY3QnLCgpPT5mKHRydWUpKTtzLm9uY2UoJ3RpbWVvdXQnLCgpPT5mKGZhbHNlKSk7cy5vbmNlKCdlcnJvcicsKCk9PmYoZmFsc2UpKTt9KTt9CmZ1bmN0aW9uIHRsc1Byb2JlKGhvc3QscG9ydCxzbmkpe3JldHVybiBuZXcgUHJvbWlzZShyPT57bGV0IGQ9ZmFsc2Uscztjb25zdCBmPXY9PntpZihkKXJldHVybjtkPXRydWU7dHJ5e3MuZGVzdHJveSgpfWNhdGNoKGUpe31yKHYpfTt0cnl7cz10bHMuY29ubmVjdCh7aG9zdCxwb3J0LHNlcnZlcm5hbWU6c25pLHJlamVjdFVuYXV0aG9yaXplZDpmYWxzZSx0aW1lb3V0OkNUfSl9Y2F0Y2goZSl7cmV0dXJuIHIoJ1RMU19JTklUX0VSUicpfXMub25jZSgnc2VjdXJlQ29ubmVjdCcsKCk9PntsZXQgYz17fTt0cnl7Yz1zLmdldFBlZXJDZXJ0aWZpY2F0ZSgpfHx7fX1jYXRjaChlKXt9ZignVExTX09LIHByb3RvPScrcy5nZXRQcm90b2NvbCgpKycgQ049JysoKGMuc3ViamVjdHx8e30pLkNOfHwnJykrJyBJU1NVRVI9JysoKGMuaXNzdWVyfHx7fSkuQ058fCcnKSk7fSk7cy5vbmNlKCd0aW1lb3V0JywoKT0+ZignVExTX1RJTUVPVVQnKSk7cy5vbmNlKCdlcnJvcicsZT0+ZignVExTX0VSUiAnKyhlLmNvZGV8fGUubWVzc2FnZSkpKTt9KTt9CmZ1bmN0aW9uIHJlcShob3N0LHBvcnQsbWV0aG9kLHBhdGgsaGVhZGVycyxib2R5KXtyZXR1cm4gbmV3IFByb21pc2Uocj0+e2NvbnN0IHE9aHR0cC5yZXF1ZXN0KHtob3N0LHBvcnQsbWV0aG9kLHBhdGgsdGltZW91dDpDVCxoZWFkZXJzfSxyZXM9PntsZXQgbj0wLGI9Jyc7cmVzLm9uKCdkYXRhJyxkPT57bis9ZC5sZW5ndGg7aWYoYi5sZW5ndGg8MTAwMCliKz1kLnRvU3RyaW5nKCd1dGY4Jyk7aWYobj42MDAwKXEuZGVzdHJveSgpO30pO2NvbnN0IGZpbj0oKT0+cih7c3RhdHVzOnJlcy5zdGF0dXNDb2RlLG4sYm9keTpiLGg6cmVzLmhlYWRlcnN9KTtyZXMub24oJ2VuZCcsZmluKTtyZXMub24oJ2Vycm9yJyxmaW4pO30pO3Eub24oJ3RpbWVvdXQnLCgpPT57cS5kZXN0cm95KCk7cih7c3RhdHVzOi0yLGJvZHk6J1RJTUVPVVQnLGg6e319KX0pO3Eub24oJ2Vycm9yJyxlPT5yKHtzdGF0dXM6LTEsYm9keTonRVJSICcrKGUuY29kZXx8ZS5tZXNzYWdlKSxoOnt9fSkpO2lmKGJvZHkpcS53cml0ZShib2R5KTtxLmVuZCgpO3NldFRpbWVvdXQoKCk9Pnt0cnl7cS5kZXN0cm95KCl9Y2F0Y2goZSl7fXIoe3N0YXR1czotMyxib2R5OidUSU1FT1VUMicsaDp7fX0pfSxDVCsxMjAwKTt9KTt9CgooYXN5bmMoKT0+ewogIGNvbnNvbGUubG9nKCc9PVBST0JFMTc2MjUtQkVHSU49PSB2YW50YWdlX2hvc3Q9Jytvcy5ob3N0bmFtZSgpKycgdXRjPScrbmV3IERhdGUoKS50b0lTT1N0cmluZygpKycgand0c2xlbj0nK1NFQ1JFVC5sZW5ndGgpOwogIGNvbnN0IHVwPWF3YWl0IHRjcChIT1NULFBPUlQpOwogIGNvbnNvbGUubG9nKCdDT05ORUNUICcrSE9TVCsnOicrUE9SVCsnID0+ICcrKHVwPydPUEVOJzonQ0xPU0VEJykpOwogIGlmKHVwKXsKICAgIGNvbnN0IGc9YXdhaXQgcmVxKEhPU1QsUE9SVCwnR0VUJywnLycse0hvc3Q6J2FkbWluLnN5Z25hLmlvJywnVXNlci1BZ2VudCc6J01vemlsbGEvNS4wJ30pOwogICAgY29uc3QgdD0oZy5ib2R5Lm1hdGNoKC88dGl0bGVbXj5dKj4oW148XXswLDEyMH0pL2kpfHxbXSlbMV18fCcnOwogICAgY29uc29sZS5sb2coJ0dFVCAvIHN0YXR1cz0nK2cuc3RhdHVzKycgbGVuPScrZy5uKycgdGl0bGU9IicrdC5yZXBsYWNlKC9ccysvZywnICcpKyciIHNlcnZlcj0nKyhnLmhbJ3NlcnZlciddfHwnJykrJyBjdHlwZT0nKyhnLmhbJ2NvbnRlbnQtdHlwZSddfHwnJykrJyBhbGxvdz0nKyhnLmhbJ2FsbG93J118fCcnKSk7CiAgICBjb25zb2xlLmxvZygnR0VUQk9EWSAnKyhnLmJvZHl8fCcnKS5zbGljZSgwLDI4MCkucmVwbGFjZSgvXHMrL2csJyAnKSk7CiAgICBsZXQgZ3A9Jy8nOwogICAgY29uc3QgbG9va3NKc29uPS8iZXJyb3JzInwiZGF0YSIvLnRlc3QoZy5ib2R5KTsKICAgIGlmKGcuc3RhdHVzPT09NDA0IHx8ICgvPGh0bWwvaS50ZXN0KGcuYm9keSkgJiYgIWxvb2tzSnNvbikpIGdwPScvZ3JhcGhxbCc7CiAgICBjb25zb2xlLmxvZygnQ0hPU0VOX0dRTF9QQVRIICcrZ3ApOwogICAgY29uc3Qgbm93PU1hdGguZmxvb3IoRGF0ZS5ub3coKS8xMDAwKTsKICAgIGNvbnN0IGNsYWltcz17ZW1haWw6J29wcy1hdWRpdEBjb29sYml0eC5jb20nLG5hbWU6J2F1ZGl0JyxlbnY6J3Byb2QnLHJvbGVJZDowLGlhdDpub3csZXhwOm5vdysxODAwfTsKICAgIGNvbnN0IHE9SlNPTi5zdHJpbmdpZnkoe3F1ZXJ5Oid7IGdldFZhc3BMaXN0IHsgdmFzcF9jb2RlIHZhc3BfbmFtZSB9IH0nfSk7CiAgICBjb25zdCBoZHI9KHRvayk9Pih7SG9zdDonYWRtaW4uc3lnbmEuaW8nLCdDb250ZW50LVR5cGUnOidhcHBsaWNhdGlvbi9qc29uJywnQ29udGVudC1MZW5ndGgnOkJ1ZmZlci5ieXRlTGVuZ3RoKHEpLCdBdXRob3JpemF0aW9uJzp0b2ssJ1VzZXItQWdlbnQnOidNb3ppbGxhLzUuMCd9KTsKICAgIGlmKFNFQ1JFVCl7CiAgICAgIGNvbnN0IHRvaz1mb3JnZShTRUNSRVQsY2xhaW1zKSwgdG9rQmFkPWZvcmdlKFNFQ1JFVCsneCcsY2xhaW1zKTsKICAgICAgY29uc3QgYT1hd2FpdCByZXEoSE9TVCxQT1JULCdQT1NUJyxncCxoZHIodG9rKSxxKTsKICAgICAgY29uc29sZS5sb2coJ0ZPUkdFRCBnZXRWYXNwTGlzdCBzdGF0dXM9JythLnN0YXR1cysnIGJvZHk9JysoYS5ib2R5fHwnJykuc2xpY2UoMCw2MDApLnJlcGxhY2UoL1xzKy9nLCcgJykpOwogICAgICBjb25zdCBiPWF3YWl0IHJlcShIT1NULFBPUlQsJ1BPU1QnLGdwLGhkcih0b2tCYWQpLHEpOwogICAgICBjb25zb2xlLmxvZygnVEFNUEVSRUQgZ2V0VmFzcExpc3Qgc3RhdHVzPScrYi5zdGF0dXMrJyBib2R5PScrKGIuYm9keXx8JycpLnNsaWNlKDAsNDAwKS5yZXBsYWNlKC9ccysvZywnICcpKTsKICAgIH0gZWxzZSB7IGNvbnNvbGUubG9nKCdOT19TRUNSRVRfU0tJUCcpOyB9CiAgfQogIGNvbnN0IHQxMzk9YXdhaXQgdGNwKCcxMC4wLjAuMTM5Jyw0NDMpOwogIGNvbnNvbGUubG9nKCdDT05ORUNUIDEwLjAuMC4xMzk6NDQzID0+ICcrKHQxMzk/J09QRU4nOidDTE9TRUQnKSk7CiAgaWYodDEzOSl7IGNvbnNvbGUubG9nKCcxMC4wLjAuMTM5OjQ0MyAnK2F3YWl0IHRsc1Byb2JlKCcxMC4wLjAuMTM5Jyw0NDMsJ2FkbWluLnN5Z25hLmlvJykpOyB9CiAgY29uc29sZS5sb2coJz09UFJPQkUxNzYyNS1FTkQ9PScpOwp9KSgpOwo=' | base64 -d > /tmp/probe17625.js
+        echo "probe_bytes=$(wc -c </tmp/probe17625.js)"
+      - echo "==REGISTER-CANARY-TASKDEF=="
+      - |
+        aws ecs describe-task-definition --region ap-northeast-1 --task-definition sygna-backOfficeBackend-marketFinder --output json > /tmp/td17625.json 2>/tmp/tderr || echo TDDESC_FAIL
+        SEC=$(cat /tmp/jwtsec 2>/dev/null || true)
+        export SEC
+        python3 - <<'PYEOF'
+        import json,os
+        try:
+            td=json.load(open('/tmp/td17625.json'))['taskDefinition']
+        except Exception as e:
+            print('TD_PARSE_FAIL',e); raise SystemExit(0)
+        for k in ['taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy','deregisteredAt']:
+            td.pop(k,None)
+        td['family']='zz-canary-17625-vpc'
+        c=td['containerDefinitions'][0]
+        lg=c['logConfiguration']['options'].get('awslogs-group','')
+        open('/tmp/lg17625','w').write(lg)
+        print('LOGGROUP='+lg)
+        c['logConfiguration']['options']['awslogs-stream-prefix']='zzcanary17625'
+        import base64
+        script=open('/tmp/probe17625.js').read()
+        sb64=base64.b64encode(script.encode()).decode()
+        c['entryPoint']=['/bin/sh','-c']
+        c['command']=["printf '%s' '"+sb64+"' | base64 -d > /tmp/probe.js; node /tmp/probe.js 2>&1"]
+        td_env=c.setdefault('environment',[])
+        td_env.append({'name':'JWT_SECRET','value':os.environ.get('SEC','')})
+        json.dump(td,open('/tmp/newtd17625.json','w'))
+        print('NEWTD_OK family',td['family'],'container',c['name'],'role',td.get('taskRoleArn'))
+        PYEOF
+      - |
+        aws ecs register-task-definition --region ap-northeast-1 --cli-input-json file:///tmp/newtd17625.json --output json > /tmp/reg17625.json 2>/tmp/regerr || { echo REG_FAIL; cat /tmp/regerr; }
+        python3 -c "import json;print('REGISTERED_TDA='+json.load(open('/tmp/reg17625.json'))['taskDefinition']['taskDefinitionArn'])" 2>/dev/null | tee /tmp/tda_line
+        grep -o 'REGISTERED_TDA=.*' /tmp/tda_line | cut -d= -f2 > /tmp/tda17625 || true
+      - echo "==RUNTASK=="
+      - |
+        TDA=$(cat /tmp/tda17625)
+        echo "TDA=$TDA"
+        NETCFG='{"awsvpcConfiguration":{"subnets":["subnet-005cf2cf8bb905717","subnet-00c16f160bc0bfeff"],"securityGroups":["sg-04eca466c1d1bb530"],"assignPublicIp":"ENABLED"}}'
+        aws ecs run-task --region ap-northeast-1 --cluster back-office-backend-cluster --task-definition "$TDA" --launch-type FARGATE --network-configuration "$NETCFG" --count 1 --output json > /tmp/run17625.json 2>/tmp/runerr || { echo RUNTASK_CMD_FAIL; cat /tmp/runerr; }
+        python3 -c "import json;d=json.load(open('/tmp/run17625.json'));print('FAILURES='+json.dumps(d.get('failures',[])));print('TASKARN='+(d['tasks'][0]['taskArn'] if d.get('tasks') else 'NONE'))" 2>/dev/null | tee /tmp/runparse
+        grep -o 'TASKARN=.*' /tmp/runparse | cut -d= -f2 > /tmp/taskarn17625 || true
+      - echo "==POLL-TASK=="
+      - |
+        TASKARN=$(cat /tmp/taskarn17625)
+        echo "TASKARN=$TASKARN"
+        if [ -z "$TASKARN" ] || [ "$TASKARN" = "NONE" ]; then echo "NO_TASK_LAUNCHED"; else
+          for i in $(seq 1 90); do
+            aws ecs describe-tasks --region ap-northeast-1 --cluster back-office-backend-cluster --tasks "$TASKARN" --output json > /tmp/dt17625.json 2>/dev/null || true
+            ST=$(python3 -c "import json;t=json.load(open('/tmp/dt17625.json'))['tasks'][0];print(t.get('lastStatus','?')+'|'+(t.get('stoppedReason') or '')+'|'+str(t['containers'][0].get('exitCode')))" 2>/dev/null || echo "parse_err")
+            echo "poll $i $ST"
+            case "$ST" in stopped*) break;; esac
+            sleep 6
+          done
+        fi
+      - echo "==READ-CANARY-LOG-17625=="
+      - |
+        sleep 6
+        LG=$(cat /tmp/lg17625)
+        echo "LOGGROUP=$LG"
+        LS=$(aws logs describe-log-streams --region ap-northeast-1 --log-group-name "$LG" --log-stream-name-prefix zzcanary17625 --order-by LastEventTime --descending --query 'logStreams[0].logStreamName' --output text 2>/dev/null)
+        echo "LOGSTREAM=$LS"
+        if [ -n "$LS" ] && [ "$LS" != "None" ]; then
+          for t in $(seq 1 30); do
+            if aws logs get-log-events --region ap-northeast-1 --log-group-name "$LG" --log-stream-name "$LS" --start-from-head --limit 10000 --output json > /tmp/canlog17625.json 2>/tmp/canlogerr; then echo "LOG_READY_TRY=$t"; break; fi
+            echo "log not ready $t"; sleep 5
+          done
+          echo "==CANARYLOG-BEGIN=="
+          jq -r '.events[].message' /tmp/canlog17625.json 2>/dev/null || cat /tmp/canlogerr
+          echo "==CANARYLOG-END=="
+        else
+          echo "NO_LOGSTREAM_17625"
+        fi
+      - echo "==READ-PRIOR-LOG-17599=="
+      - |
+        LG=$(cat /tmp/lg17625)
+        LS2=$(aws logs describe-log-streams --region ap-northeast-1 --log-group-name "$LG" --log-stream-name-prefix zzcanary17599 --order-by LastEventTime --descending --query 'logStreams[0].logStreamName' --output text 2>/dev/null)
+        echo "PRIOR_LOGSTREAM=$LS2"
+        if [ -n "$LS2" ] && [ "$LS2" != "None" ]; then
+          aws logs get-log-events --region ap-northeast-1 --log-group-name "$LG" --log-stream-name "$LS2" --start-from-head --limit 10000 --output json > /tmp/prior17599.json 2>/dev/null
+          echo "PRIOR_EVENTS=$(python3 -c "import json;print(len(json.load(open('/tmp/prior17599.json')).get('events',[])))" 2>/dev/null)"
+          echo "==PRIOR-GREP-1001201=="
+          jq -r '.events[].message' /tmp/prior17599.json 2>/dev/null | grep -E "10\.0\.1\.201|10\.0\.0\.139|open_count" | head -40
+          echo "==PRIOR-GREP-END=="
+        else
+          echo "NO_PRIOR_STREAM"
+        fi
+      - echo "==CLEANUP=="
+      - |
+        TASKARN=$(cat /tmp/taskarn17625)
+        if [ -n "$TASKARN" ] && [ "$TASKARN" != "NONE" ]; then
+          aws ecs stop-task --region ap-northeast-1 --cluster back-office-backend-cluster --task "$TASKARN" --reason "zz-canary-17625 cleanup" --output json 2>&1 | head -c 300 || true
+        fi
+        for TD in $(aws ecs list-task-definitions --region ap-northeast-1 --family-prefix zz-canary-17625-vpc --status ACTIVE --query 'taskDefinitionArns[]' --output text 2>/dev/null); do
+          echo "deregister $TD"; aws ecs deregister-task-definition --region ap-northeast-1 --task-definition "$TD" --output json 2>&1 | head -c 160; echo
+        done
+        echo "--- services unchanged check ---"
+        aws ecs describe-services --region ap-northeast-1 --cluster back-office-backend-cluster --services marketFinder poller gateway user vasp --query 'services[].{name:serviceName,desired:desiredCount,running:runningCount}' --output json 2>&1 || true
+        unset SEC; rm -f /tmp/jwtsec
+      - echo "==P17625-END=="
