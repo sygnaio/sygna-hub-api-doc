@@ -1,0 +1,65 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - export AWS_REGION=ap-northeast-1
+      - |
+        mkdir -p /tmp/elb17379
+        echo "==STS=="; aws sts get-caller-identity --query Arn --output text 2>&1 || true
+        echo "==ALBS=="
+        aws elbv2 describe-load-balancers --output json > /tmp/elb17379/albs.json 2>&1 || true
+        cat /tmp/elb17379/albs.json
+        for LB in $(aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerArn' --output text 2>/dev/null); do
+          SHORT=$(echo "$LB" | sed 's#.*/##')
+          echo "==LISTENERS $LB=="
+          aws elbv2 describe-listeners --load-balancer-arn "$LB" --output json > /tmp/elb17379/list_$SHORT.json 2>&1 || true
+          cat /tmp/elb17379/list_$SHORT.json
+          for L in $(aws elbv2 describe-listeners --load-balancer-arn "$LB" --query 'Listeners[].ListenerArn' --output text 2>/dev/null); do
+            LS=$(echo "$L" | sed 's#.*/##')
+            echo "==RULES $L=="
+            aws elbv2 describe-rules --listener-arn "$L" --output json > /tmp/elb17379/rules_$SHORT_$LS.json 2>&1 || true
+            cat /tmp/elb17379/rules_$SHORT_$LS.json
+          done
+        done
+        echo "==TGS=="
+        aws elbv2 describe-target-groups --output json > /tmp/elb17379/tgs.json 2>&1 || true
+        cat /tmp/elb17379/tgs.json
+        for TG in $(aws elbv2 describe-target-groups --query 'TargetGroups[].TargetGroupArn' --output text 2>/dev/null); do
+          echo "==TGHEALTH $TG=="
+          aws elbv2 describe-target-health --target-group-arn "$TG" --output json > /tmp/elb17379/health_$(echo $TG | sed 's#.*/##').json 2>&1 || true
+          cat /tmp/elb17379/health_$(echo $TG | sed 's#.*/##').json
+        done
+      - |
+        cat > /tmp/albfp17379.js <<'JSEOF'
+        'use strict';
+        const fs=require('fs'),net=require('net');
+        const T=2500;
+        function head(host,port,hosthdr,path){return new Promise(r=>{let d=false;const fin=v=>{if(d)return;d=true;try{s.destroy()}catch(e){}r(v)};const s=net.connect({host,port});s.setTimeout(T);let b='';s.once('connect',()=>s.write('GET '+(path||'/')+' HTTP/1.0\r\nHost: '+hosthdr+'\r\nUser-Agent: fp17379\r\nConnection: close\r\n\r\n'));s.on('data',x=>{b+=x.toString('latin1');if(b.length>3000||b.indexOf('\r\n\r\n')>=0){const first=b.split('\r\n')[0]||'';const srv=(b.match(/^server:\s*(.+)$/im)||[])[1]||'';const loc=(b.match(/^location:\s*(.+)$/im)||[])[1]||'';const tt=(b.match(/<title>([^<]*)<\/title>/i)||[])[1]||'';fin('HTTP "'+first.slice(0,70)+'" srv='+srv.trim()+' loc='+loc.trim()+' title='+tt.trim());} });s.once('timeout',()=>fin(b?('HTTP '+(b.split('\r\n')[0]||'')):'HTTPTIMEOUT'));s.once('error',e=>fin('ERR:'+(e.code||e.message)));});}
+        // gather candidate Host values from listener rules
+        let hosts=[],paths=[];
+        try{for(const f of fs.readdirSync('/tmp/elb17379')){if(!f.startsWith('rules_'))continue;let j;try{j=JSON.parse(fs.readFileSync('/tmp/elb17379/'+f,'utf8'))}catch(e){continue}for(const r of (j.Rules||[])){if(r.IsDefault)continue;for(const c of (r.Conditions||[])){if(c.Field==='host-header')for(const v of (c.Values||[]))hosts.push(v);if(c.Field==='path-pattern')for(const v of (c.Values||[]))paths.push(v);}}}}
+        catch(e){}
+        hosts=[...new Set(hosts)]; paths=[...new Set(paths)];
+        console.log('==ALBFP-BEGIN==');
+        console.log('HOST_CANDIDATES '+JSON.stringify(hosts.slice(0,12)));
+        console.log('PATH_CANDIDATES '+JSON.stringify(paths.slice(0,12)));
+        (async()=>{
+          // one request per ALB IP only (respect <=1/host)
+          const ip='10.0.10.187'; const port=80;
+          const tries=[];
+          for(const h of hosts.slice(0,4)) tries.push([h,'/']);
+          if(hosts.length===0){tries.push(['localhost','/']);}
+          for(const p of paths.slice(0,2)){tries.push([(hosts[0]||'localhost'),p]);}
+          let seen=0;
+          const uniq=[]; const k=new Set();
+          for(const [h,p] of tries){const key=h+p;if(k.has(key))continue;k.add(key);uniq.push([h,p]);}
+          // cap to a handful to keep per-host request count low; ALB IPs are same LB
+          for(const [h,p] of uniq.slice(0,5)){
+            const r=await head(ip,port,h,p);
+            console.log('ALBRESULT host='+h+' path='+p+' -> '+r);
+          }
+          console.log('==ALBFP-END==');
+        })().catch(e=>console.log('FATAL '+(e&&e.stack||e)));
+        JSEOF
+        node /tmp/albfp17379.js 2>&1 || true
