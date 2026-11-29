@@ -1,0 +1,50 @@
+name: zz-rb18334
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+      BUCKET: sygna-backup-temp-prod
+      RUNID: rb18334a1
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzrb18334
+      - name: Start build
+        run: |
+          set +e
+          aws sts get-caller-identity --output json 2>&1
+          BS=$(cat <<'BS'
+          version: 0.2
+          phases:
+            install:
+              commands:
+                - 'aws s3 cp "s3://BUCKET/zzprobe18334/RUNID/rb.py" /tmp/rb.py 2>&1 || true'
+                - 'python3 -c "import botocore" 2>/dev/null || pip3 install -q boto3 2>&1 | tail -1 || true'
+            build:
+              commands:
+                - 'set +e; python3 /tmp/rb.py > /tmp/out.txt 2>&1; echo "RC=$?" >> /tmp/out.txt; tail -c 1500 /tmp/out.txt || true'
+            post_build:
+              commands:
+                - 'aws s3 cp /tmp/out.txt "s3://BUCKET/zzprobe18334/RUNID/out.txt" 2>&1 || true'
+          BS
+          )
+          BS=$(printf '%s\n' "$BS" | sed "s/BUCKET/${BUCKET}/g; s/RUNID/${RUNID}/g")
+          echo "===BUILDSPEC==="; echo "$BS"; echo "===END==="
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$BS" --query 'build.id' --output text)
+          echo "BUILD_ID=$BID"
+          for i in $(seq 1 60); do
+            ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text)
+            echo "poll $i status=$ST"
+            case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+            sleep 10
+          done
