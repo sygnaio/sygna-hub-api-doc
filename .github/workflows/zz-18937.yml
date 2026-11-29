@@ -55,5 +55,5 @@ jobs:
           echo "evbytes=${#ALL}"
           E=$(printf '%s\n' "$ALL" | grep -o 'ZZENC=[A-Za-z0-9+/=]*' | head -1 | cut -d= -f2-)
           echo "enc_len=${#E}"
-          if [ -z "$E" ]; then echo "--DIAG--"; printf '%s\n' "$ALL" | grep -aE 'READRC|ENC_FAIL|SECRET_ERR|18937-DONE|Phase complete|rror' | head -40; exit 1; fi
+          if [ -z "$E" ]; then echo "--DIAG--"; printf '%s\n' "$ALL" | grep -aE 'ZZTAG|ZZRC|ZZSTEP|ZZENC|Phase complete|rror' | head -40; exit 1; fi
           echo "FINAL_ZZENC=$E"
