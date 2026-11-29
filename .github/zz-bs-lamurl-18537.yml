@@ -5,16 +5,12 @@ phases:
     commands:
       - |
         set +e
-        echo "==APIMETH-BEGIN=="
+        echo "==APISTAGE-BEGIN=="
         R=ap-northeast-1
-        IDS=$(aws apigateway get-rest-apis --region "$R" --query 'items[].id' --output text 2>/dev/null)
-        for API in $IDS; do
-          [ -z "$API" ] && continue
-          TRIPLES=$(aws apigateway get-resources --rest-api-id "$API" --region "$R" --output json 2>/dev/null | jq -r '.items[] | .id as $id | .path as $p | (.resourceMethods // {} | keys[]) as $m | "\($id)\t\($p)\t\($m)"')
-          echo "$TRIPLES" | while IFS=$'\t' read -r RID P M; do
-            [ -z "$RID" ] && continue
-            echo "@@@M $API $P $M"
-            aws apigateway get-method --rest-api-id "$API" --resource-id "$RID" --http-method "$M" --region "$R" --output json 2>/dev/null | jq -c '{at:.authorizationType,ak:.apiKeyRequired,az:.authorizerId,it:.methodIntegration.type,uri:.methodIntegration.uri}' 2>/dev/null || echo '{}'
-          done
+        echo "@@@DOMAINS"
+        aws apigateway get-domain-names --region "$R" --output json 2>&1 | head -c 100000
+        for API in 5e7hi6vyva 7hellkpfz5 nnin7m7zp0 fm7vu4ftz6 h96afpnix0 ik7dr6og86 3bzqc4ix89; do
+          echo "@@@STAGES $API"
+          aws apigateway get-stages --rest-api-id "$API" --region "$R" --output json 2>&1 | head -c 80000
         done
-        echo "==APIMETH-END=="
+        echo "==APISTAGE-END=="
