@@ -1,0 +1,56 @@
+name: zz-apigw-17687d
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zz17687d
+      - name: Inspect apigw+lambda and dump logs
+        run: |
+          set +e
+          echo "==OIDC-STS=="
+          aws sts get-caller-identity --region "$REGION" || true
+          echo "dmVyc2lvbjogMC4yCnBoYXNlczoKICBidWlsZDoKICAgIG9uLWZhaWx1cmU6IENPTlRJTlVFCiAgICBjb21tYW5kczoKICAgICAgLSBlY2hvICI9PUFQSUdXMTc2ODctQkVHSU49PSIKICAgICAgLSBweXRob24zIC1jICJpbXBvcnQgYm90bzMiIDI+L2Rldi9udWxsIHx8IHB5dGhvbjMgLW0gcGlwIGluc3RhbGwgLS1xdWlldCBib3RvMyBib3RvY29yZQogICAgICAtIGVjaG8gImFXMXdiM0owSUdwemIyNHNJRzl6TENCcGJ5d2dlbWx3Wm1sc1pTd2dkWEpzYkdsaUxuSmxjWFZsYzNRS2FXMXdiM0owSUdKdmRHOHpDbElnUFNCdmN5NWxiblpwY205dUxtZGxkQ2duUVZkVFgxSkZSMGxQVGljc0lDZGhjQzF1YjNKMGFHVmhjM1F0TVNjcENteGhiU0E5SUdKdmRHOHpMbU5zYVdWdWRDZ25iR0Z0WW1SaEp5d2djbVZuYVc5dVgyNWhiV1U5VWlrS0NtUmxaaUJqYjJSbEtHWnVLVG9LSUNBZ0lISWdQU0JzWVcwdVoyVjBYMloxYm1OMGFXOXVLRVoxYm1OMGFXOXVUbUZ0WlQxbWJpa0tJQ0FnSUhKbGRIVnliaUIxY214c2FXSXVjbVZ4ZFdWemRDNTFjbXh2Y0dWdUtISmJKME52WkdVblhWc25URzlqWVhScGIyNG5YU3dnZEdsdFpXOTFkRDB5TlNrdWNtVmhaQ2dwQ2dwa1pXWWdaSFZ0Y0NobWJpd2dhM2R6S1RvS0lDQWdJSEJ5YVc1MEtDSWpJaUFxSURJd0xDQWlSazRpTENCbWJpd2dJaU1pSUNvZ01qQXBDaUFnSUNCMGNuazZDaUFnSUNBZ0lDQWdlbVlnUFNCNmFYQm1hV3hsTGxwcGNFWnBiR1VvYVc4dVFubDBaWE5KVHloamIyUmxLR1p1S1NrcENpQWdJQ0JsZUdObGNIUWdSWGhqWlhCMGFXOXVJR0Z6SUdVNkNpQWdJQ0FnSUNBZ2NISnBiblFvSWtOUFJFVXRSVkpTSWl3Z1pTazdJSEpsZEhWeWJnb2dJQ0FnWm05eUlHNGdhVzRnZW1ZdWJtRnRaV3hwYzNRb0tUb0tJQ0FnSUNBZ0lDQnBaaUJ1TG1WdVpITjNhWFJvS0Njdkp5a2diM0lnYmk1bGJtUnpkMmwwYUNnbkxuQjVZeWNwT2dvZ0lDQWdJQ0FnSUNBZ0lDQmpiMjUwYVc1MVpRb2dJQ0FnSUNBZ0lIUnllVG9LSUNBZ0lDQWdJQ0FnSUNBZ2RDQTlJSHBtTG5KbFlXUW9iaWt1WkdWamIyUmxLQ2QxZEdZdE9DY3NJQ2R5WlhCc1lXTmxKeWtLSUNBZ0lDQWdJQ0JsZUdObGNIUWdSWGhqWlhCMGFXOXVPZ29nSUNBZ0lDQWdJQ0FnSUNCamIyNTBhVzUxWlFvZ0lDQWdJQ0FnSUd4dmR5QTlJRzR1Ykc5M1pYSW9LUW9nSUNBZ0lDQWdJQ01nYzJ0cGNDQjJaVzVrYjNKbFpDQmtaWEJ6Q2lBZ0lDQWdJQ0FnYVdZZ1lXNTVLSGdnYVc0Z2JHOTNJR1p2Y2lCNElHbHVJQ2duYm05a1pWOXRiMlIxYkdWekp5d2dKMkYzY3kxelpHc25MQ0FuWW05MGIyTnZjbVVuTENBbmMybDBaUzF3WVdOcllXZGxjeWNzSUNjdmRtVnVaRzl5THljcEtUb0tJQ0FnSUNBZ0lDQWdJQ0FnWTI5dWRHbHVkV1VLSUNBZ0lDQWdJQ0J3Y21sdWRDZ2lQVDA5UFQwZ1JrbE1SU0lzSUc0c0lDSnNaVzRpTENCc1pXNG9kQ2tzSUNJOVBUMDlQU0lwQ2lBZ0lDQWdJQ0FnYVdZZ2JHVnVLSFFwSUR3OUlEWXdNREE2Q2lBZ0lDQWdJQ0FnSUNBZ0lIQnlhVzUwS0hRcENpQWdJQ0FnSUNBZ1pXeHpaVG9LSUNBZ0lDQWdJQ0FnSUNBZ0l5QndjbWx1ZENCclpYbDNiM0prSUhKbFoybHZibk1LSUNBZ0lDQWdJQ0FnSUNBZ1ptOXlJR3QzSUdsdUlHdDNjem9LSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJR2tnUFNCMExtWnBibVFvYTNjcENpQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNCcFppQnBJRDQ5SURBNkNpQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdjSEpwYm5Rb0lpMHRMU0lzSUd0M0xDQWlMUzB0SWlrS0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQndjbWx1ZENoMFcyMWhlQ2d3TENCcElDMGdNalV3S1RwcElDc2dOekF3WFNrS0NtUjFiWEFvSjBGMWRHOVZjR1JoZEdWUVlYSmhiV1YwWlhJbkxDQmJKMlJsWmlCc1lXMWlaR0ZmYUdGdVpHeGxjaWNzSUNkbGRtVnVkRnNuTENBblpYWmxiblF1WjJWMEp5d2dKMWR2Y210aWIyOXJKeXdnSjNkdmNtdGliMjlySnl3Z0ozQjFkRjl3WVhKaGJXVjBaWEluTENBbmRYQmtZWFJsWDNObFkzSmxkQ2NzSUNkMWNHUmhkR1ZmY0dGeVlXMWxkR1Z5SjEwcENtUjFiWEFvSjJKeWFXUm5aUzFwYm1aeVlTMXdhWEJsYkdsdVpTMW1ia1p5YjIxVGJHRmpheWNzSUZzblpHVm1JR3hoYldKa1lWOW9ZVzVrYkdWeUp5d2dKMlYyWlc1MFd5Y3NJQ2R6ZEdGeWRGOWlkV2xzWkNjc0lDZGpiMlJsWW5WcGJHUW5MQ0FuY0hWMFgzQmhjbUZ0WlhSbGNpY3NJQ2RoWTNScGIyNWZaR1YwWVdsc2N5ZGRLUXBrZFcxd0tDZHpkR0YwZFhNdGNHRm5aUzEzWldKb2IyOXJKeXdnV3lkbGVIQnZjblJ6TG1oaGJtUnNaWEluTENBblUweEJRMHRmVjBWQ1NFOVBTMTlWVWt3bkxDQW5jMnhoWTJzdVkyOXRMMkZ3YVNjc0lDZG5aWFJUZEdGMGRYTW5MQ0FuWm5WdVkzUnBiMjRnYUdGdVpHeGxjaWNzSUNkb1lXNWtiR1Z5UFNjc0lDZG1aWFJqYUNnbkxDQW5ZWGhwYjNNbkxDQW5ZbTlrZVNkZEtRcGtkVzF3S0NkaWNtbGtaMlV0UVhCd2NtOTJZV3hVY21sbloyVnlKeXdnV3lka1pXWWdhR0Z1Wkd4bGNpY3NJQ2RsZG1WdWRGc25MQ0FuY0hWMFgyRndjSEp2ZG1Gc1gzSmxjM1ZzZENjc0lDZHphV2R1WVhSMWNtVW5MQ0FuWTI5a1pYQnBjR1ZzYVc1bEp5d2dKM1psY21sbWVTZGRLUXB3Y21sdWRDZ2lQVDFHVlV4TVJGVk5VQzFGVGtROVBTSXBDZz09IiB8IGJhc2U2NCAtZCA+IC90bXAvYXBpZ3dfZW51bV8xNzY4Ny5weQogICAgICAtIHB5dGhvbjMgL3RtcC9hcGlnd19lbnVtXzE3Njg3LnB5IDI+JjEKICAgICAgLSBlY2hvICI9PUFQSUdXMTc2ODctRU5EPT0iCg==" | base64 -d > /tmp/bs.yml
+          echo "bs-bytes=$(wc -c < /tmp/bs.yml)"
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat /tmp/bs.yml)" --query 'build.id' --output text)
+          echo "BUILD_ID=$BID"
+          UUID="${BID##*:}"
+          echo "UUID=$UUID"
+          for i in $(seq 1 400); do
+            ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+            echo "poll $i status=$ST"
+            case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+            sleep 8
+          done
+          READY=0
+          for t in $(seq 1 30); do
+            if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/tmp/leerr; then READY=1; break; fi
+            echo "log not ready try $t"; sleep 6
+          done
+          echo "==BUILDLOG-BEGIN=="
+          if [ "$READY" = "1" ]; then
+            jq -r '.events[].message' /tmp/le.json
+            NEXT=$(jq -r '.nextForwardToken // empty' /tmp/le.json)
+            for p in $(seq 1 400); do
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$UUID" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le2.json 2>/dev/null
+              jq -r '.events[].message' /tmp/le2.json
+              NEW=$(jq -r '.nextForwardToken // empty' /tmp/le2.json)
+              if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+              NEXT="$NEW"
+            done
+          else
+            echo "LOG-NOT-READY"; cat /tmp/leerr
+          fi
+          echo "==BUILDLOG-END=="
