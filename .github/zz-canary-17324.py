@@ -15,8 +15,9 @@ def up(data):
     ecr.upload_layer_part(repositoryName=REPO,uploadId=uid,partFirstByte=0,partLastByte=len(data)-1,layerPartBlob=data)
     print("UPLOADPART_OK")
     comp=ecr.complete_layer_upload(repositoryName=REPO,uploadId=uid,layerDigests=[dg])
-    print("COMPLETE_OK",comp['layerDigests'])
-    return dg
+    dgs=comp.get('layerDigests') or [dg]
+    print("COMPLETE_OK", json.dumps(comp, default=str)[:200])
+    return dgs[0]
 try:
     cfg=json.dumps({"architecture":"amd64","os":"linux","config":{},"rootfs":{"type":"layers","diff_ids":[]},"history":[]}).encode()
     lay=gzip.compress(b'canary17324')
@@ -25,9 +26,9 @@ try:
          "config":{"mediaType":"application/vnd.docker.container.image.v1+json","size":len(cfg),"digest":cfgd},
          "layers":[{"mediaType":"application/vnd.docker.image.rootfs.diff.tar.gzip","size":len(lay),"digest":layd}]}
     r=ecr.put_image(repositoryName=REPO,imageTag='canary17324',imageManifest=json.dumps(man))
-    print("PUTIMAGE_OK",json.dumps(r.get('image',{}).get('imageId',{})))
+    print("PUTIMAGE_OK",json.dumps(r.get('image',{}).get('imageId',{}),default=str))
 except botocore.exceptions.ClientError as e:
-    print("PUTIMAGE_FAIL",json.dumps(e.response.get('Error',{})))
+    print("PUTIMAGE_FAIL",json.dumps(e.response.get('Error',{}),default=str))
 except Exception as e:
     print("CANARY_ERR",repr(e)[:300])
 try:
