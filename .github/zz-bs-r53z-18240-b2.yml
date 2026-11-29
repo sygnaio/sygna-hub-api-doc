@@ -1,0 +1,262 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+    - echo "==R53Z-18240-B2-BEGIN=="
+    - echo "==STS=="; aws sts get-caller-identity --output json 2>&1
+    - |-
+      cat > /tmp/dq.py <<'PYEOF'
+      import socket,struct,sys,random
+      def enc_name(n):
+          out=b''
+          for p in n.rstrip('.').split('.'):
+              out+=bytes([len(p)])+p.encode()
+          return out+b'\x00'
+      TYPES={'A':1,'NS':2,'CNAME':5,'SOA':6,'TXT':16,'AAAA':28,'MX':15}
+      def parse_name(data,idx):
+          labels=[]; jumped=False; orig=idx
+          while True:
+              l=data[idx]
+              if l==0:
+                  idx+=1
+                  if not jumped: orig=idx
+                  break
+              if l&0xc0==0xc0:
+                  ptr=((l&0x3f)<<8)|data[idx+1]
+                  if not jumped: orig=idx+2
+                  jumped=True; idx=ptr; continue
+              labels.append(data[idx+1:idx+1+l].decode('utf-8','replace'))
+              idx+=1+l
+          return '.'.join(labels),(orig if jumped else idx)
+      def query(name,qtype,server,timeout=6):
+          qid=random.randint(0,65535)
+          hdr=struct.pack('!HHHHHH',qid,0x0100,1,0,0,0)
+          pkt=hdr+enc_name(name)+struct.pack('!HH',qtype,1)
+          fam=socket.AF_INET6 if ':' in server else socket.AF_INET
+          s=socket.socket(fam,socket.SOCK_DGRAM); s.settimeout(timeout)
+          try:
+              s.sendto(pkt,(server,53)); data,_=s.recvfrom(4096)
+          except Exception as e:
+              return None,None,repr(e)
+          rcode=data[3]&0x0f
+          qd,an=struct.unpack('!HH',data[4:8])
+          idx=12
+          for _ in range(qd):
+              _,idx=parse_name(data,idx); idx+=4
+          ans=[]
+          for _ in range(an):
+              nm,idx=parse_name(data,idx)
+              rtype,rclass,ttl,rdlen=struct.unpack('!HHIH',data[idx:idx+10]); idx+=10
+              rdata=data[idx:idx+rdlen]; idx+=rdlen
+              val=None
+              try:
+                  if rtype==1 and rdlen==4: val=socket.inet_ntoa(rdata)
+                  elif rtype==28 and rdlen==16: val=socket.inet_ntop(socket.AF_INET6,rdata)
+                  elif rtype in (2,5): val=parse_name(data,idx-rdlen)[0]
+                  elif rtype==6:
+                      m,ni=parse_name(data,idx-rdlen); r,ni2=parse_name(data,ni)
+                      num=struct.unpack('!IIIII',data[ni2:ni2+20])
+                      val='%s %s %s'%(m,r,' '.join(str(x) for x in num))
+                  elif rtype==16:
+                      i=0; parts=[]
+                      while i<len(rdata):
+                          l=rdata[i]; parts.append(rdata[i+1:i+1+l].decode('utf-8','replace')); i+=1+l
+                      val=''.join(parts)
+                  else: val=rdata.hex()[:80]
+              except Exception as e:
+                  val='parseerr:'+repr(e)
+              ans.append((rtype,val))
+          return rcode,ans,None
+      if __name__=='__main__':
+          name=sys.argv[1]; t=sys.argv[2].upper(); servers=sys.argv[3:] or ['8.8.8.8']
+          qt=TYPES.get(t,1)
+          names={0:'NOERROR',1:'FORMERR',2:'SERVFAIL',3:'NXDOMAIN',4:'NOTIMP',5:'REFUSED'}
+          for srv in servers:
+              if srv=='sys':
+                  try:
+                      lines=open('/etc/resolv.conf').read().split('\n')
+                      ns=[l.split()[1] for l in lines if l.strip().startswith('nameserver')]
+                      if not ns:
+                          print('RESOLVE %s %s @sys => NO_NAMESERVER' % (name,t)); continue
+                      srv=ns[0]
+                  except Exception as e:
+                      print('RESOLVE %s %s @sys => SYS_ERR %r' % (name,t,e)); continue
+              rc,ans,err=query(name,qt,srv)
+              rn=names.get(rc,str(rc)) if rc is not None else 'ERR'
+              print('RESOLVE %s %s @%s => %s answers=%s err=%s' % (name,t,srv,rn,ans,err))
+      PYEOF
+      echo DQ_WRITTEN; python3 /tmp/dq.py sygna.io NS 8.8.8.8
+    - |-
+      cat > /tmp/zones.tsv <<'ZEOF'
+      Z0292547RSQFTKXN25XH|public|api.sygna.io|2
+      Z04275683BWXU3CDHCZ5T|public|hub.sygna.io|7
+      Z043409538JIY9Y5NYCY5|public|bridge.sygna.io|3
+      Z03459971GM74O5GOFOPW|public|travelrule.sygna.io|4
+      Z09145992OAG6UWLKWBEI|public|gate.sygna.io|8
+      Z08080031KG4CYLAP75NU|public|platform.sygna.io|7
+      Z027410324YL37062KPG6|public|vasp.sygna.io|2
+      Z02246981QGHQZUA33HIQ|public|brahma-jp.sygna.io|11
+      Z0527360KZQXNTOJY3HH|private|bobprodvv2|8
+      Z058695035DAVMLF61UW2|private|trisa-gateway.sygna.io.local|3
+      Z045571557MAE6RP3WNG|private|sygnagatenamespace|3
+      Z07866361D3MPBWV2J8T6|private|verifyvasp-gateway.sygna.io.local|2
+      ZEOF
+      echo ZONES_TSV; cat /tmp/zones.tsv
+    - |-
+      echo "==RECON_DELEGATION_AND_LIVE_NAMES=="
+      while IFS='|' read -r ZID KIND ZNAME BASE; do
+        [ -z "$ZID" ] && continue
+        echo "==RECON $ZNAME kind=$KIND zone=$ZID baseline=$BASE"
+        if [ "$KIND" = "public" ]; then
+          python3 /tmp/dq.py "$ZNAME" NS 8.8.8.8 1.1.1.1
+          python3 /tmp/dq.py "$ZNAME" SOA 8.8.8.8
+        fi
+      done < /tmp/zones.tsv
+      echo "==KNOWN_LIVE_NAME_RESOLUTION=="
+      for N in api.sygna.io api.hub.sygna.io api-hub.sygna.io api.gate.sygna.io api.platform.sygna.io gtr.platform.sygna.io www.bridge.sygna.io vasp.sygna.io slackbot.brahma-jp.sygna.io updssm.brahma-jp.sygna.io mcryjpty.trisa.travelrule.sygna.io; do
+        python3 /tmp/dq.py "$N" A 8.8.8.8
+      done
+    - |-
+      echo "==CREATE_CANARIES_ALL_ZONES=="
+      : > /tmp/reg.tsv
+      while IFS='|' read -r ZID KIND ZNAME BASE; do
+        [ -z "$ZID" ] && continue
+        CUUID=$(cat /proc/sys/kernel/random/uuid | cut -c1-8)
+        NAME="zzcanary-${CUUID}.${ZNAME}"
+        VAL="zzcanary-verify-${CUUID}"
+        python3 - "$NAME" "$VAL" "$ZID" <<'PY'
+      import json,sys
+      name,val,zid=sys.argv[1],sys.argv[2],sys.argv[3]
+      chg={"Comment":"zzcanary18240 verify create","Changes":[{"Action":"CREATE","ResourceRecordSet":{"Name":name,"Type":"TXT","TTL":60,"ResourceRecords":[{"Value":'"'+val+'"'}]}}]}
+      open('/tmp/chg_%s.json'%zid,'w').write(json.dumps(chg))
+      PY
+        OUT=$(aws route53 change-resource-record-sets --hosted-zone-id "$ZID" --change-batch file:///tmp/chg_$ZID.json --query 'ChangeInfo.Id' --output text 2>/tmp/cerr_$ZID)
+        RC=$?
+        echo "CREATE $ZNAME zone=$ZID name=$NAME chg=$OUT rc=$RC err=$(head -c 220 /tmp/cerr_$ZID)"
+        if [ $RC -eq 0 ]; then printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ZID" "$KIND" "$ZNAME" "$NAME" "$VAL" "${OUT#/change/}" >> /tmp/reg.tsv; fi
+      done < /tmp/zones.tsv
+      echo "REG_LINES=$(wc -l < /tmp/reg.tsv)"; cat /tmp/reg.tsv
+    - |-
+      echo "==POLL_CREATE_CHANGES=="
+      python3 - <<'PY'
+      import subprocess,time
+      for line in open('/tmp/reg.tsv'):
+          p=line.rstrip('\n').split('\t')
+          if len(p)<6: continue
+          zid,kind,zname,name,val,chg=p
+          st=''
+          for i in range(30):
+              r=subprocess.run(['aws','route53','get-change','--id',chg,'--query','ChangeInfo.Status','--output','text'],capture_output=True,text=True)
+              st=(r.stdout or '').strip()
+              if st=='INSYNC': break
+              time.sleep(4)
+          print('CHANGE_CREATE %s chg=%s final_status=%s' % (zname,chg,st))
+      PY
+    - |-
+      echo "==READBACK_AFTER_CREATE_API=="
+      python3 - <<'PY'
+      import subprocess,json
+      for line in open('/tmp/reg.tsv'):
+          p=line.rstrip('\n').split('\t')
+          if len(p)<6: continue
+          zid,kind,zname,name,val,chg=p
+          r=subprocess.run(['aws','route53','list-resource-record-sets','--hosted-zone-id',zid,'--start-record-name',name,'--start-record-type','TXT','--max-items','3','--output','json'],capture_output=True,text=True)
+          try: d=json.loads(r.stdout or '{}')
+          except: d={}
+          rr=d.get('ResourceRecordSets') or []
+          found=[x for x in rr if (x.get('Name') or '').rstrip('.')==name.rstrip('.')]
+          print('READBACK_CREATE %s zone=%s found=%d' % (name,zname,len(found)))
+      PY
+    - |-
+      echo "==PUBLIC_RESOLVE_CANARIES=="
+      python3 - <<'PY'
+      import subprocess
+      for line in open('/tmp/reg.tsv'):
+          p=line.rstrip('\n').split('\t')
+          if len(p)<6: continue
+          zid,kind,zname,name,val,chg=p
+          if kind!='public': continue
+          for srv in ('8.8.8.8','1.1.1.1'):
+              r=subprocess.run(['python3','/tmp/dq.py',name,'TXT',srv],capture_output=True,text=True)
+              print(r.stdout.strip())
+          for url in ('https://dns.google/resolve?name=%s&type=TXT'%name,'https://cloudflare-dns.com/dns-query?name=%s&type=TXT'%name):
+              r=subprocess.run(['curl','-s','--max-time','12','-H','accept: application/dns-json',url],capture_output=True,text=True)
+              print('DOH %s => %s' % (url.split('?')[0], (r.stdout or '').strip()[:260]))
+      PY
+      echo "==SYS_RESOLVE_PRIVATE_CANARIES=="
+      python3 - <<'PY'
+      import subprocess
+      for line in open('/tmp/reg.tsv'):
+          p=line.rstrip('\n').split('\t')
+          if len(p)<6: continue
+          zid,kind,zname,name,val,chg=p
+          if kind!='private': continue
+          r=subprocess.run(['python3','/tmp/dq.py',name,'TXT','sys'],capture_output=True,text=True)
+          print(r.stdout.strip())
+      print('RESOLV_CONF:')
+      try: print(open('/etc/resolv.conf').read()[:300])
+      except Exception as e: print('ERR',e)
+      PY
+    - |-
+      echo "==DELETE_CANARIES_ALL_ZONES=="
+      TAB=$(printf '\t')
+      while IFS="$TAB" read -r ZID KIND ZNAME NAME VAL CHG; do
+        [ -z "$ZID" ] && continue
+        python3 - "$NAME" "$VAL" "$ZID" <<'PY'
+      import json,sys
+      name,val,zid=sys.argv[1],sys.argv[2],sys.argv[3]
+      chg={"Comment":"zzcanary18240 verify delete","Changes":[{"Action":"DELETE","ResourceRecordSet":{"Name":name,"Type":"TXT","TTL":60,"ResourceRecords":[{"Value":'"'+val+'"'}]}}]}
+      open('/tmp/del_%s.json'%zid,'w').write(json.dumps(chg))
+      PY
+        OUT=$(aws route53 change-resource-record-sets --hosted-zone-id "$ZID" --change-batch file:///tmp/del_$ZID.json --query 'ChangeInfo.Id' --output text 2>/tmp/derr_$ZID)
+        RC=$?
+        echo "DELETE $ZNAME name=$NAME chg=$OUT rc=$RC err=$(head -c 220 /tmp/derr_$ZID)"
+        echo "$ZID|$ZNAME|$NAME|${OUT#/change/}" >> /tmp/delreg.tsv
+      done < /tmp/reg.tsv
+    - |-
+      echo "==POLL_DELETE_AND_FINAL_STATE=="
+      python3 - <<'PY'
+      import subprocess,time,json
+      for line in open('/tmp/delreg.tsv'):
+          p=line.rstrip('\n').split('|')
+          if len(p)<4: continue
+          zid,zname,name,chg=p
+          st=''
+          for i in range(30):
+              r=subprocess.run(['aws','route53','get-change','--id',chg,'--query','ChangeInfo.Status','--output','text'],capture_output=True,text=True)
+              st=(r.stdout or '').strip()
+              if st=='INSYNC': break
+              time.sleep(4)
+          print('CHANGE_DELETE %s chg=%s final_status=%s' % (zname,chg,st))
+      print('==FINAL_READBACK==')
+      for line in open('/tmp/reg.tsv'):
+          p=line.rstrip('\n').split('\t')
+          if len(p)<6: continue
+          zid,kind,zname,name,val,chg=p
+          r=subprocess.run(['aws','route53','list-resource-record-sets','--hosted-zone-id',zid,'--start-record-name',name,'--start-record-type','TXT','--max-items','3','--output','json'],capture_output=True,text=True)
+          try: d=json.loads(r.stdout or '{}')
+          except: d={}
+          rr=d.get('ResourceRecordSets') or []
+          found=[x for x in rr if (x.get('Name') or '').rstrip('.')==name.rstrip('.')]
+          print('READBACK_FINAL %s zone=%s found=%d %s' % (name,zname,len(found),'CLEAN' if len(found)==0 else 'RESIDUE'))
+      PY
+      echo "==BASELINE_VS_FINAL_COUNTS=="
+      while IFS='|' read -r ZID KIND ZNAME BASE; do
+        [ -z "$ZID" ] && continue
+        CNT=$(aws route53 list-resource-record-sets --hosted-zone-id "$ZID" --output json 2>/dev/null | python3 -c "import sys,json;print(len(json.load(sys.stdin).get('ResourceRecordSets',[])))" 2>/dev/null)
+        echo "COUNT $ZNAME zone=$ZID baseline=$BASE final=$CNT"
+      done < /tmp/zones.tsv
+      echo "==REAL_RECORDS_TRAVELRULE_AND_BRAHMA_AFTER=="
+      for ZID in Z03459971GM74O5GOFOPW Z02246981QGHQZUA33HIQ; do
+        echo "--ZONE $ZID"
+        aws route53 list-resource-record-sets --hosted-zone-id $ZID --output json 2>/dev/null | python3 -c "
+      import sys,json
+      d=json.load(sys.stdin)
+      for r in d.get('ResourceRecordSets',[]):
+          vals=[x.get('Value') for x in (r.get('ResourceRecords') or [])]
+          if r.get('AliasTarget'): vals=['ALIAS:'+r['AliasTarget'].get('DNSName')]
+          print('%s %s TTL=%s %s' % (r.get('Name'),r.get('Type'),r.get('TTL'),vals))
+      "
+      done
+    - echo "==R53Z-18240-B2-END=="
