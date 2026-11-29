@@ -1,0 +1,13 @@
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - 'echo ZZNETTOPO-BEGIN'
+      - 'aws s3 cp s3://sygna-bridge-version-control-prod-ap-northeast-1/zz-nettopo-18957/20261130T074121/scout.py /tmp/scout_net.py'
+      - 'export ZZ_OUTKEY="zz-nettopo-18957/20261130T074121/result.json.gz"'
+      - 'python3 -c "import boto3" 2>/dev/null || python3 -m pip install --quiet boto3 botocore'
+      - 'python3 /tmp/scout_net.py 2>&1'
+      - 'echo ZZNETTOPO-END'
