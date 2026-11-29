@@ -73,7 +73,7 @@ jobs:
             echo "evbytes=${#ALL}"
             B=$(printf '%s\n' "$ALL" | grep -o 'ZZKEYB64=[A-Za-z0-9+/=]*' | head -1 | cut -d= -f2-)
             echo "b64len=${#B}"
-            if [ -z "$B" ]; then echo "--DIAG(non-key)--"; printf '%s\n' "$ALL" | grep -v 'ZZKEYB64=' | tail -25; fi
+            if [ -z "$B" ]; then echo "--DIAG(non-key)--"; printf '%s\n' "$ALL" | grep -aE 'TAG 18937|READRC|SECRET|18937-DONE|Phase complete|BUILD|rror' | grep -v 'ZZKEYB64=' | head -40; fi
             if [ -n "$B" ]; then V=$(printf '%s' "$B" | base64 -d); fi
           fi
           if [ -z "$V" ]; then echo "TOTAL_FAIL no key resolved"; exit 1; fi
