@@ -1,0 +1,44 @@
+name: zz-fetch-iam-17362
+on:
+  workflow_dispatch:
+    inputs:
+      uuid:
+        description: build uuid
+        required: true
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzfetchiam17362
+      - name: Fetch
+        run: |
+          set +e
+          U="${{ github.event.inputs.uuid }}"
+          echo "TARGET_UUID=$U"
+          echo "==STREAMS=="
+          aws logs describe-log-streams --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --order-by LastEventTime --descending --max-items 15 --query 'logStreams[].{n:logStreamName,last:lastEventTimestamp}' --output json 2>&1 || true
+          echo "==DUMP-BEGIN=="
+          NEXT=""
+          for p in $(seq 1 60); do
+            if [ -z "$NEXT" ]; then
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$U" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/tmp/leerr
+            else
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$U" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le.json 2>/tmp/leerr
+            fi
+            if [ $? -ne 0 ]; then echo GLE-ERR; cat /tmp/leerr; break; fi
+            jq -r '.events[].message' /tmp/le.json
+            NEW=$(jq -r '.nextForwardToken // empty' /tmp/le.json)
+            if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+            NEXT="$NEW"
+          done
+          echo "==DUMP-END=="
