@@ -6,37 +6,15 @@ phases:
       - |
         set +e
         R=ap-northeast-1
-        echo "==IDENT=="; aws sts get-caller-identity --region $R --query Account --output text 2>&1
-        LBARNS=$(aws elbv2 describe-load-balancers --region $R --output text --query 'LoadBalancers[].[LoadBalancerName,LoadBalancerArn]' 2>/dev/null)
-        echo "==LBARNS=="; echo "$LBARNS" | head -20
-        echo "$LBARNS" | while read -r N A; do
-          [ -z "$A" ] && continue
-          echo "--LB $N $A--"
-          aws elbv2 describe-listeners --region $R --load-balancer-arn "$A" --output json 2>&1 | jq -c '.Listeners[]? | {port:.Port,proto:.Protocol,ssl:.SslPolicy,cert:[.Certificates[]?.CertificateArn],default:[.DefaultActions[]?|{type:.Type,tg:(.TargetGroupArn|split("/")|last),fc:(.FixedResponseConfig.StatusCode//null)}]}' 2>/dev/null
-        done
-        echo "==LB_RULES=="
-        echo "$LBARNS" | while read -r N A; do
-          [ -z "$A" ] && continue
-          for L in $(aws elbv2 describe-listeners --region $R --load-balancer-arn "$A" --output text --query 'Listeners[]?.ListenerArn' 2>/dev/null | tr '\t' '\n'); do
-            echo "--RULES $N $(echo $L|rev|cut -d/ -f1|rev)--"
-            aws elbv2 describe-rules --region $R --listener-arn "$L" --output json 2>&1 | jq -c '.Rules[]? | {prio:.Priority,cond:[.Conditions[]?|{f:.Field,vals:[.Values[]?]}],act:[.Actions[]?|{type:.Type,tg:(.TargetGroupArn|split("/")|last),fc:(.FixedResponseConfig.StatusCode//null)}]}' 2>/dev/null
-          done
-        done
-        echo "==TG_HEALTH=="
-        for tg in $(aws elbv2 describe-target-groups --region $R --output text --query 'TargetGroups[]?.TargetGroupArn' 2>/dev/null | tr '\t' '\n'); do
-          echo "--TG $(echo $tg|rev|cut -d/ -f2|rev)--"
-          aws elbv2 describe-target-health --region $R --target-group-arn "$tg" --output json 2>&1 | jq -c '.TargetHealthDescriptions[]? | {t:.Target.Id,port:.Target.Port,st:.TargetHealth.State,reason:.TargetHealth.Reason}' 2>/dev/null
-        done
-        echo "==CLASSIC_ELB=="; aws elb describe-load-balancers --region $R --output text --query 'LoadBalancerDescriptions[].[LoadBalancerName,DNSName,Scheme]' 2>&1
-        echo "==APIGW=="; aws apigateway get-rest-apis --region $R --output json 2>&1 | jq -c '.items[]? | {id:.id,name:.name,ep:(.endpointConfiguration.types//null)}' 2>/dev/null
-        echo "==APIGWV2=="; aws apigatewayv2 get-apis --region $R --output json 2>&1 | jq -c '.Items[]? | {id:.ApiId,name:.Name,ep:(.ApiEndpoint//null),proto:.ProtocolType}' 2>/dev/null
-        echo "==CF=="; aws cloudfront list-distributions --output json 2>&1 | jq -c '.DistributionList.Items[]? | {id:.Id,domains:[.Aliases.Items[]?],enabled:.Enabled,origin:[.Origins.Items[]?|{d:.DomainName,id:.Id}]}' 2>/dev/null
-        echo "==EB=="; aws elasticbeanstalk describe-environments --region $R --output json 2>&1 | jq -c '.Environments[]? | {n:.EnvironmentName,dns:.CNAME,st:.Status}' 2>/dev/null
-        echo "==EC2=="; aws ec2 describe-instances --region $R --output json 2>&1 | jq -c '.Reservations[]?.Instances[]? | {id:.InstanceId,priv:.PrivateIpAddress,pub:(.PublicIpAddress//null),st:.State.Name}' 2>/dev/null
-        echo "==LAMBDA_FUNCURL=="
-        for f in $(aws lambda list-functions --region $R --output text --query 'Functions[].FunctionName' 2>/dev/null | tr '\t' '\n'); do
-          U=$(aws lambda get-function-url-config --region $R --function-name "$f" --output json 2>/dev/null)
-          if [ -n "$U" ]; then echo "$f -> $U"; fi
-        done
-        echo "==LAMBDA_COUNT=="; aws lambda list-functions --region $R --output text --query 'length(Functions)' 2>&1
-        echo "==DONE=="
+        BOB=arn:aws:elasticloadbalancing:ap-northeast-1:976151244772:loadbalancer/app/bob-elb-prod/e9e28840ec99fe90
+        NLB=arn:aws:elasticloadbalancing:ap-northeast-1:976151244772:loadbalancer/net/TrisaGatewayNlb/1dc92ba6d3559ff5
+        INT=arn:aws:elasticloadbalancing:ap-northeast-1:976151244772:loadbalancer/app/sygnaInternalALB/b28b459180bb04ae
+        echo "==LI_BOB=="; aws elbv2 describe-listeners --region $R --load-balancer-arn "$BOB" --output json 2>&1 | head -c 5000
+        echo; echo "==LI_NLB=="; aws elbv2 describe-listeners --region $R --load-balancer-arn "$NLB" --output json 2>&1 | head -c 3000
+        echo; echo "==LI_INT=="; aws elbv2 describe-listeners --region $R --load-balancer-arn "$INT" --output json 2>&1 | head -c 3000
+        echo; echo "==RULES_BOB=="; for L in $(aws elbv2 describe-listeners --region $R --load-balancer-arn "$BOB" --query 'Listeners[].ListenerArn' --output text 2>&1); do echo "L=$L"; aws elbv2 describe-rules --region $R --listener-arn "$L" --output json 2>&1 | head -c 6000; echo; done
+        echo "==ALB_ATTR=="; aws elbv2 describe-load-balancer-attributes --region $R --load-balancer-arn "$BOB" --output json 2>&1 | head -c 4000
+        echo; echo "==TG_FULL=="; aws elbv2 describe-target-groups --region $R --output json 2>&1 | head -c 6000
+        echo; echo "==TG_HEALTH2=="; for tg in $(aws elbv2 describe-target-groups --region $R --query 'TargetGroups[].TargetGroupArn' --output text 2>&1); do echo "TG=$tg"; aws elbv2 describe-target-health --region $R --target-group-arn "$tg" --output json 2>&1 | head -c 2000; echo; done
+        echo "==GW_SVC=="; aws ecs describe-services --region $R --cluster back-office-backend-cluster --services gateway --output json 2>&1 | head -c 5000
+        echo; echo "==DONE3=="
