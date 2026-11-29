@@ -8,76 +8,20 @@ phases:
   build:
     on-failure: CONTINUE
     commands:
-      - echo "==C3-BEGIN=="
+      - echo "==C3B-BEGIN=="
       - echo "==STS=="
       - aws sts get-caller-identity --output json 2>&1
-      - echo "==LIGHTSAIL_GLOBAL_REGIONS=="
-      - aws lightsail get-regions --region us-east-1 --output text --query 'regions[].name' 2>&1
-      - echo "==REGIONS=="
-      - aws ec2 describe-regions --all-regions --query 'Regions[].RegionName' --output text 2>&1
-      - |
-        set +e
-        : > /tmp/matrix.txt
-        REGIONS=$(aws ec2 describe-regions --all-regions --query 'Regions[].RegionName' --output text 2>/dev/null)
-        for R in $REGIONS; do
-          echo "=====REGION $R"
-          ls=$(aws lightsail get-instances --region "$R" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/tmp/e_ls.txt)
-          n_ls=$(echo "$ls" | jq -r '.instances|length' 2>/dev/null); if [ -z "$n_ls" ]; then n_ls="ERR"; fi
-          echo "lightsail.instances=$n_ls $(head -c 140 /tmp/e_ls.txt | tr '\n' ' ')"
-          echo "$ls" | jq -r '.instances[]? | "LS\t"+([.name,.state.name,(.publicIpAddress//"-"),(.privateIpAddress//"-"),(.blueprintId//"-"),(.bundleId//"-"),(.sshKeyName//"-")]|join("\t"))' 2>/dev/null
-          eks=$(aws eks list-clusters --region "$R" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/tmp/e_eks.txt)
-          n_eks=$(echo "$eks" | jq -r '.clusters|length' 2>/dev/null); if [ -z "$n_eks" ]; then n_eks="ERR"; fi
-          echo "eks.clusters=$n_eks $(head -c 140 /tmp/e_eks.txt | tr '\n' ' ')"
-          for C in $(echo "$eks" | jq -r '.clusters[]?' 2>/dev/null); do
-            echo "--EKS_CLUSTER $C"
-            aws eks describe-cluster --region "$R" --name "$C" --output json 2>/dev/null | jq -c '{name:.cluster.name,version:.cluster.version,status:.cluster.status,role:.cluster.roleArn,endpoint:.cluster.endpoint,subnets:.cluster.resourcesVpcConfig.subnetIds,access:.cluster.accessConfig}' 2>/dev/null
-            NGS=$(aws eks list-nodegroups --region "$R" --cluster-name "$C" --output json 2>/dev/null | jq -r '.nodegroups[]?' 2>/dev/null)
-            echo "--EKS_NODEGROUPS ${NGS:-none}"
-            for NG in $NGS; do
-              aws eks describe-nodegroup --region "$R" --cluster-name "$C" --nodegroup-name "$NG" --output json 2>/dev/null | jq -c '{ng:.nodegroup.nodegroupName,status:.nodegroup.status,ami:.nodegroup.amiType,type:.nodegroup.capacityType,nodeRole:.nodegroup.nodeRole,subnets:.nodegroup.subnets,itypes:.nodegroup.instanceTypes,scaling:.nodegroup.scalingConfig}' 2>/dev/null
-            done
-            echo "--EKS_FARGATE"
-            aws eks list-fargate-profiles --region "$R" --cluster-name "$C" --output json 2>/dev/null | jq -r '.fargateProfileNames[]?' 2>/dev/null
-          done
-          bce=$(aws batch describe-compute-environments --region "$R" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/tmp/e_batch.txt)
-          n_bce=$(echo "$bce" | jq -r '.computeEnvironments|length' 2>/dev/null); if [ -z "$n_bce" ]; then n_bce="ERR"; fi
-          echo "batch.ce=$n_bce $(head -c 140 /tmp/e_batch.txt | tr '\n' ' ')"
-          echo "$bce" | jq -r '.computeEnvironments[]? | "BCE\t"+([.computeEnvironmentName,.type,.state,.status,(.computeResources.type//"-"),(.computeResources.instanceRole//"-"),((.computeResources.instanceTypes//["-"])|join(",")),((.computeResources.minvCpus//-1)|tostring),((.computeResources.maxvCpus//-1)|tostring),((.computeResources.subnets//["-"])|join(",")),((.computeResources.securityGroupIds//["-"])|join(","))]|join("\t"))' 2>/dev/null
-          bqs=$(aws batch list-job-queues --region "$R" --output json 2>/dev/null | jq -r '.jobQueueNames|join(",")' 2>/dev/null)
-          echo "batch.queues=${bqs:-none}"
-          emr=$(aws emr list-clusters --region "$R" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/tmp/e_emr.txt)
-          n_emr=$(echo "$emr" | jq -r '.Clusters|length' 2>/dev/null); if [ -z "$n_emr" ]; then n_emr="ERR"; fi
-          echo "emr.clusters=$n_emr $(head -c 140 /tmp/e_emr.txt | tr '\n' ' ')"
-          for CID in $(echo "$emr" | jq -r '.Clusters[]?.Id' 2>/dev/null); do
-            aws emr describe-cluster --region "$R" --cluster-id "$CID" --output json 2>/dev/null | jq -c '{id:.Cluster.Id,name:.Cluster.Name,state:.Cluster.Status.State,emrRole:.Cluster.Ec2InstanceAttributes.EmrServiceRole,instProfile:.Cluster.Ec2InstanceAttributes.Ec2InstanceProfile}' 2>/dev/null
-          done
-          ws=$(aws workspaces describe-workspaces --region "$R" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/tmp/e_ws.txt)
-          n_ws=$(echo "$ws" | jq -r '.Workspaces|length' 2>/dev/null); if [ -z "$n_ws" ]; then n_ws="ERR"; fi
-          echo "workspaces=$n_ws $(head -c 140 /tmp/e_ws.txt | tr '\n' ' ')"
-          echo "$ws" | jq -r '.Workspaces[]? | "WS\t"+([.WorkspaceId,.UserName,.State,(.DirectoryId//"-"),(.ComputeTypeName//"-"),(.IpAddress//"-")]|join("\t"))' 2>/dev/null
-          n_ec2=$(aws ec2 describe-instances --region "$R" --query 'length(Reservations[].Instances[])' --output text 2>/dev/null); if [ -z "$n_ec2" ]; then n_ec2="ERR"; fi
-          n_ssm=$(aws ssm describe-instance-information --region "$R" --query 'length(InstanceInformationList)' --output text 2>/dev/null); if [ -z "$n_ssm" ]; then n_ssm="ERR"; fi
-          echo "ec2=$n_ec2 ssm.managed=$n_ssm"
-          echo "REGIONSUM $R ls=$n_ls eks=$n_eks bce=$n_bce emr=$n_emr ws=$n_ws ec2=$n_ec2 ssm=$n_ssm" >> /tmp/matrix.txt
-        done
-      - echo "==MATRIX-BEGIN=="
-      - cat /tmp/matrix.txt
-      - echo "==MATRIX-END=="
-      - echo "==IAM_INSTANCE_PROFILES=="
-      - aws iam list-instance-profiles --output json 2>/dev/null | jq -r '.InstanceProfiles[]? | [.InstanceProfileName,.InstanceProfileId,((.Roles[0].RoleName)//"-")]|@tsv' 2>/dev/null
+      - echo "==INSTANCE_PROFILES_COUNT=="
+      - aws iam list-instance-profiles --output json 2>&1 | jq -r '"count="+((.InstanceProfiles|length)|tostring)+" names="+([.InstanceProfiles[]?.InstanceProfileName]|join(","))' 2>&1
+      - echo "==ROLES_COUNT=="
+      - aws iam list-roles --output json 2>&1 | jq -r '"roles="+((.Roles|length)|tostring)' 2>&1
       - echo "==ROLES_NODE_LIKE=="
-      - |
-        aws iam list-roles --output json 2>/dev/null | jq -r '.Roles[]? | select(.RoleName|test("(?i)eks|node|batch|emr|lightsail|workspace|ec2|instance")) | [.RoleName,.Arn]|@tsv' 2>/dev/null
-      - echo "==APP_RUNNER=="
-      - |
-        set +e
-        for R in $(aws ec2 describe-regions --all-regions --query 'Regions[].RegionName' --output text 2>/dev/null); do
-          echo "--AR $R"; aws apprunner list-services --region "$R" --cli-connect-timeout 5 --cli-read-timeout 10 --output json 2>/dev/null | jq -r '"apprunner.services="+((.ServiceSummaryList|length)|tostring)+" "+([.ServiceSummaryList[]?.ServiceName]|join(","))' 2>/dev/null
-        done
-      - echo "==ECS_CLUSTERS_ALL=="
-      - |
-        set +e
-        for R in $(aws ec2 describe-regions --all-regions --query 'Regions[].RegionName' --output text 2>/dev/null); do
-          echo "--ECS $R"; aws ecs list-clusters --region "$R" --output json 2>/dev/null | jq -r '(.clusterArns|length|tostring)+" "+([.clusterArns[]?|split("/")|last]|join(","))' 2>/dev/null
-        done
-      - echo "==C3-END=="
+      - aws iam list-roles --output json 2>&1 | jq -r '.Roles[]? | select(.RoleName|test("(?i)eks|node|batch|emr|lightsail|workspace|ec2|instance")) | .RoleName' 2>&1
+      - echo "==ALL_ROLE_NAMES=="
+      - aws iam list-roles --output json 2>&1 | jq -r '[.Roles[]?.RoleName]|join(",")' 2>&1
+      - echo "==EC2_SSM_APNE1=="
+      - aws ec2 describe-instances --region ap-northeast-1 --query 'length(Reservations[].Instances[])' --output text 2>&1
+      - aws ssm describe-instance-information --region ap-northeast-1 --output json 2>&1 | head -c 400
+      - echo "==SSM_HYBRID_ACTIVATIONS=="
+      - aws ssm describe-activations --region ap-northeast-1 --output json 2>&1 | head -c 400
+      - echo "==C3B-END=="
