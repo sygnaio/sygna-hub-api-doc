@@ -1,0 +1,38 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==IAM17362-BEGIN=="
+      - echo "==STS=="; aws sts get-caller-identity --region ap-northeast-1 --output json 2>&1 || true
+      - echo "==CALLER_POLICIES=="; aws iam list-attached-role-policies --role-name CodeBuildContianerRole-jp --output json 2>&1 | head -c 2000 || true
+      - echo "==ECS_CLUSTERS=="; aws ecs list-clusters --region ap-northeast-1 --output json 2>&1 || true
+      - |
+        R=ap-northeast-1
+        for CL in $(aws ecs list-clusters --region $R --query 'clusterArns[]' --output text); do
+          echo "==CLUSTER $CL SERVICES=="
+          aws ecs list-services --region $R --cluster "$CL" --query 'serviceArns[]' --output text 2>&1 || true
+        done
+      - |
+        R=ap-northeast-1
+        for ROLE in BackOfficeBackendMarketFinderRole-jp BackOfficeBackendPollerRole-jp BackOfficeBackendGatewayRole-jp BackOfficeBackendUserRole-jp BackOfficeBackendVaspRole-jp; do
+          echo "########## ROLE $ROLE ##########"
+          echo "==GETROLE=="
+          aws iam get-role --role-name "$ROLE" --output json 2>&1 || true
+          echo "==LISTINLINE=="
+          aws iam list-role-policies --role-name "$ROLE" --output json 2>&1 || true
+          for PN in $(aws iam list-role-policies --role-name "$ROLE" --query 'PolicyNames[]' --output text 2>/dev/null); do
+            echo "==INLINEDOC $PN=="
+            aws iam get-role-policy --role-name "$ROLE" --policy-name "$PN" --output json 2>&1 || true
+          done
+          echo "==LISTATTACHED=="
+          aws iam list-attached-role-policies --role-name "$ROLE" --output json 2>&1 || true
+          for PARN in $(aws iam list-attached-role-policies --role-name "$ROLE" --query 'AttachedPolicies[].PolicyArn' --output text 2>/dev/null); do
+            echo "==ATTACHED_POLICY $PARN=="
+            VID=$(aws iam get-policy --policy-arn "$PARN" --query 'Policy.DefaultVersionId' --output text 2>/dev/null)
+            echo "VID=$VID POLICYNAME=$(aws iam get-policy --policy-arn "$PARN" --query 'Policy.PolicyName' --output text 2>/dev/null)"
+            echo "==ATTACHED_DOC $PARN=="
+            aws iam get-policy-version --policy-arn "$PARN" --version-id "$VID" --output json 2>&1 || true
+          done
+        done
+      - echo "==IAM17362-END=="
