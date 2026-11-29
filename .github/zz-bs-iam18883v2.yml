@@ -1,0 +1,11 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - 'echo ZZ18883-BEGIN'
+      - 'aws s3 cp s3://sygna-bridge-version-control-prod-ap-northeast-1/zz-iam-18883/20261130T065737/scout.py /tmp/scout.py'
+      - 'export ZZ_OUTKEY="zz-iam-18883/20261130T065737/result.json.gz"'
+      - 'python3 -c "import boto3" 2>/dev/null || python3 -m pip install --quiet boto3 botocore'
+      - 'python3 /tmp/scout.py 2>&1'
+      - 'echo ZZ18883-END'
