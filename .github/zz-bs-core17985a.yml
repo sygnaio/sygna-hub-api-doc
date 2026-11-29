@@ -9,7 +9,6 @@ phases:
         export AWS_CA_BUNDLE=/etc/ssl/cert.pem || true
         echo CORE17985_START $(date -u +%FT%TZ)
         python3 -c "import boto3" 2>/dev/null || python3 -m pip install --quiet boto3
-        python3 -c "import boto3" 2>/dev/null || echo NOPIP
         cat > /tmp/core.py <<'PYEOF_CORE17985'
         import json, os, time, hashlib, threading, sys
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -215,6 +214,6 @@ phases:
             log("###DONE", time.strftime("%FT%TZ", time.gmtime()))
         
         main()
-PYEOF_CORE17985
+        PYEOF_CORE17985
         python3 /tmp/core.py
         echo CORE17985_END $(date -u +%FT%TZ)
