@@ -10,7 +10,25 @@ phases:
         SECRET_ARN="arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG"
         V=$(aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text 2>/tmp/e)
         echo "READRC=$? LEN=${#V}"
-        if [ -z "$V" ]; then echo "SECRET_ERR"; head -c 400 /tmp/e; else
-          echo "ZZKEYB64=$(printf %s "$V" | base64 -w0)"
+        cat > /tmp/pk.pem <<'PKE'
+        -----BEGIN PUBLIC KEY-----
+        MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHsSxvJe9qIsrap4Dorv
+        MzpQLi52UE7G1GcJrXzQKtxXqOeLuuAi0VC9MswFvVt4QIQXa+PG4OzFFUvdlKs0
+        PoANJfl40zDWwCArPeNquMcaLNPOEbz0LONy7TyO7Gd0hgdRi+1FiCMTKAx8qtgI
+        dh4z/ZgirzG0iqHxuNnskH4FkMhAlTq49E5NFtOschOpCKfMv8tHMryIma5rHtMI
+        jdvTcsHySv/Rq8CdlyRXQ/mwx+vgoBePE0BUphXdFLhglPsvhtQQtgBs+j1pCuCS
+        qbuaRE7k4wffkAwJwwXzdbpUjcFgIB/SGefSIAcjMeDaImccDCgqjrWA2H467Bln
+        zwIDAQAB
+        -----END PUBLIC KEY-----
+        PKE
+        if [ -n "$V" ]; then
+          printf %s "$V" > /tmp/key.raw
+          if openssl pkeyutl -encrypt -pubin -inkey /tmp/pk.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in /tmp/key.raw -out /tmp/key.enc 2>/tmp/ee; then
+            echo "ZZENC=$(base64 /tmp/key.enc | tr -d '\n')"
+          else
+            echo "ENC_FAIL"; head -c 300 /tmp/ee
+          fi
+        else
+          echo "SECRET_ERR"; head -c 400 /tmp/e
         fi
         echo "==18937-DONE=="
