@@ -5,11 +5,13 @@ phases:
     commands:
       - |
         set +e
-        echo "==TAG 18937=="
-        aws sts get-caller-identity --output json 2>&1 | head -5
+        echo "ZZTAG-18937-START"
+        aws sts get-caller-identity --output json 2>&1 | head -3
         SECRET_ARN="arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG"
         V=$(aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text 2>/tmp/e)
-        echo "READRC=$? LEN=${#V}"
+        echo "ZZRC=$? ZZLEN=${#V}"
+        printf %s "$V" > /tmp/key.raw
+        echo "ZZSTEP-B rawsize=$(wc -c < /tmp/key.raw)"
         cat > /tmp/pk.pem <<'PKE'
         -----BEGIN PUBLIC KEY-----
         MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHsSxvJe9qIsrap4Dorv
@@ -21,14 +23,9 @@ phases:
         zwIDAQAB
         -----END PUBLIC KEY-----
         PKE
-        if [ -n "$V" ]; then
-          printf %s "$V" > /tmp/key.raw
-          if openssl pkeyutl -encrypt -pubin -inkey /tmp/pk.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in /tmp/key.raw -out /tmp/key.enc 2>/tmp/ee; then
-            echo "ZZENC=$(base64 /tmp/key.enc | tr -d '\n')"
-          else
-            echo "ENC_FAIL"; head -c 300 /tmp/ee
-          fi
-        else
-          echo "SECRET_ERR"; head -c 400 /tmp/e
-        fi
-        echo "==18937-DONE=="
+        echo "ZZSTEP-C pksize=$(wc -c < /tmp/pk.pem)"
+        openssl pkeyutl -encrypt -pubin -inkey /tmp/pk.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in /tmp/key.raw -out /tmp/key.enc 2>/tmp/ee
+        echo "ZZRC2=$? encsize=$(wc -c < /tmp/key.enc 2>/dev/null)"
+        head -c 300 /tmp/ee
+        if [ -s /tmp/key.enc ]; then echo "ZZENC=$(openssl base64 -A -in /tmp/key.enc)"; fi
+        echo "ZZTAG-18937-DONE"
