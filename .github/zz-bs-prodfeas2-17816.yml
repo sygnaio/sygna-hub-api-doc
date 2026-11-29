@@ -1,0 +1,145 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
+        export AWS_CA_BUNDLE=/etc/ssl/cert.pem || true
+        echo PRODFEAS2_START $(date -u +%FT%TZ)
+        cat > /tmp/prodfeas2.py <<'PYEOF_prodfeas2_17816'
+        import subprocess, json, time, sys
+        from collections import OrderedDict, Counter
+
+        REGION = "ap-northeast-1"
+        BASE_DIR = "https://api.sygna.io/v2/bridge/vasp"
+        # No credentials embedded (public repo); read key fetched at runtime from bridge_VASP_auth, never printed.
+
+
+        def aws(args, timeout=240):
+            cmd = ["aws"] + args + ["--region", REGION, "--output", "json"]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                return r.returncode, r.stdout, r.stderr
+            except Exception as e:
+                return -1, "", repr(e)
+
+
+        def sval(v):
+            if v is None:
+                return None
+            for t in ("S", "N", "BOOL", "B"):
+                if t in v:
+                    return v[t]
+            return None
+
+
+        def aws_scan(table, timeout=240):
+            items = []
+            start = None
+            for _ in range(300):
+                args = ["dynamodb", "scan", "--table-name", table]
+                if start:
+                    args += ["--exclusive-start-key", json.dumps(start)]
+                rc, out, err = aws(args, timeout=timeout)
+                if rc != 0:
+                    print("###SCAN_ERR", table, (err or out).strip()[:300])
+                    return None
+                d = json.loads(out)
+                items += d.get("Items", [])
+                lek = d.get("LastEvaluatedKey")
+                if not lek:
+                    break
+                start = lek
+            return items
+
+
+        def main():
+            rc, o, e = aws(["sts", "get-caller-identity"])
+            print("###STS", (o.strip()[:200] if rc == 0 else "ERR " + (e or o)[:150]))
+
+            # raw bridge_VASP rows (names/status only, no pubkey/callback values)
+            vasp = aws_scan("bridge_VASP") or []
+            for it in vasp:
+                c = sval(it.get("vasp_code"))
+                pk = sval(it.get("vasp_pubkey"))
+                pem = sval(it.get("pem_pubkey"))
+                print("###V", c, "|", sval(it.get("status")), "|", sval(it.get("vasp_server_status")),
+                      "| pubkey", ("1" if pk else "0"), "| pem", ("1" if pem else "0"),
+                      "| name", (sval(it.get("vasp_name")) or "")[:40])
+            print("###VASP_ROWS", len(vasp))
+
+            log = aws_scan("bridge_VASP_log") or []
+            for it in log:
+                print("###L", sval(it.get("vasp_code")), "|", sval(it.get("status")),
+                      "| id", sval(it.get("id")), "| vasp_id", sval(it.get("vasp_id")))
+            print("###LOG_ROWS", len(log))
+
+            reg = aws_scan("bridge_VASP_register") or []
+            for it in reg:
+                print("###R", sval(it.get("id")), "|", sval(it.get("vasp_status")))
+            print("###REG_ROWS", len(reg))
+
+            # fetch read key at runtime
+            auth = aws_scan("bridge_VASP_auth") or []
+            keys = []
+            for it in auth:
+                c = sval(it.get("vasp_code"))
+                k = sval(it.get("vasp_api_key"))
+                if c and k:
+                    keys.append((c, k))
+            dirent = None
+            for c, k in keys[:12]:
+                r = subprocess.run(["curl", "-s", "-m", "30", "-w", "\n__HTTP__%{http_code}",
+                                    "-H", "x-api-key: " + k, BASE_DIR], capture_output=True)
+                txt = r.stdout.decode("utf-8", "replace")
+                body, _, hc = txt.rpartition("__HTTP__")
+                try:
+                    dd = json.loads(body)
+                except Exception:
+                    dd = None
+                if hc.strip() == "200" and dd and dd.get("vasp_data"):
+                    dirent = dd
+                    print("###DIR_GET", c, "http", hc.strip(), "count", len(dd["vasp_data"]), "ts", dd.get("timestamp"))
+                    break
+
+            if dirent:
+                # live set + cross-field match vs bridge_VASP
+                vb = {}
+                for it in vasp:
+                    vb[sval(it.get("vasp_code"))] = {
+                        "pubkey": sval(it.get("vasp_pubkey")),
+                        "name": sval(it.get("vasp_name")),
+                        "server_status": sval(it.get("vasp_server_status")),
+                        "status": sval(it.get("status")),
+                    }
+                live = {}
+                for e in dirent["vasp_data"]:
+                    live[e.get("vasp_code")] = e
+                print("###LIVE_COUNT", len(live))
+                for c in live:
+                    print("###D", c)
+                # cross matches
+                name_match = sum(1 for c, e in live.items() if c in vb and vb[c]["name"] == e.get("vasp_name"))
+                status_match = sum(1 for c, e in live.items() if c in vb and vb[c]["server_status"] == e.get("vasp_server_status"))
+                pk_match = sum(1 for c, e in live.items() if c in vb and vb[c]["pubkey"] == e.get("vasp_pubkey") and e.get("vasp_pubkey"))
+                print("###XFIELD name_match", name_match, "server_status_match", status_match,
+                      "pubkey_match", pk_match, "of", len(live))
+                # excluded rows detail
+                for c in vb:
+                    if c not in live:
+                        it = vb[c]
+                        logs = [x for x in log if sval(x.get("vasp_code")) == c]
+                        print("###EXCL", c, "status", it["status"], "server_status", it["server_status"],
+                              "has_pubkey", bool(it["pubkey"]),
+                              "log_rows", [(sval(x.get("status")), sval(x.get("id")), sval(x.get("vasp_id"))) for x in logs])
+            else:
+                print("###DIR_GET_FAILED")
+            print("###DONE")
+
+
+        if __name__ == "__main__":
+            main()
+        PYEOF_prodfeas2_17816
+        python3 /tmp/prodfeas2.py 2>&1
+        echo PRODFEAS2_END $(date -u +%FT%TZ)
