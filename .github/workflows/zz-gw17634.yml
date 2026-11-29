@@ -23,7 +23,7 @@ jobs:
           set +e
           echo "==OIDC-STS=="
           aws sts get-caller-identity --region "$REGION" || true
-          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-gw17634-bs.yml)" --query 'build.id' --output text)
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-gw17634b-bs.yml)" --query 'build.id' --output text)
           echo "BUILD_ID=$BID"
           UUID="${BID##*:}"
           echo "UUID=$UUID"
