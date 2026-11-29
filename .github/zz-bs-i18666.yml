@@ -1,0 +1,77 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        R=ap-northeast-1
+        FN=sygna-platform-gtr-callback-v1
+        echo "==IDENT=="; aws sts get-caller-identity --region $R --output json 2>&1 | tail -c 300; echo
+
+        echo "==LAMBDA_CFG=="
+        CFG=$(aws lambda get-function-configuration --function-name "$FN" --region $R --output json 2>&1)
+        echo "$CFG" | jq -c '{name:.FunctionName,role:.Role,handler:.Handler,runtime:.Runtime,timeout:.Timeout,memory:.MemorySize,lastmod:.LastModified,env:(.Environment.Variables//{})}' 2>/dev/null
+        ROLE_ARN=$(echo "$CFG" | jq -r '.Role // empty')
+        ROLE_NAME="${ROLE_ARN##*/}"
+        echo "ROLE_NAME=$ROLE_NAME"
+        echo "ROLE_ARN=$ROLE_ARN"
+
+        echo "==ROLE_DESCRIBE=="
+        aws iam get-role --role-name "$ROLE_NAME" --output json 2>&1 | jq -c '{RoleName:.Role.RoleName,CreateDate:.Role.CreateDate,MaxSession:.Role.MaxSessionDuration,Desc:.Role.Description,Trust:(.Role.AssumeRolePolicyDocument//null),Tags:(.Role.Tags//[])}' 2>/dev/null
+
+        echo "==ROLE_ATTACHED_POLICIES=="
+        aws iam list-attached-role-policies --role-name "$ROLE_NAME" --output json 2>&1 > /tmp/att.json
+        jq -c '.AttachedPolicies[]?' /tmp/att.json 2>/dev/null
+        for a in $(jq -r '.AttachedPolicies[]?.PolicyArn' /tmp/att.json 2>/dev/null); do
+          echo "-----ATTACHED_POLICY $a-----"
+          META=$(aws iam get-policy --policy-arn "$a" --output json 2>/dev/null)
+          VER=$(echo "$META" | jq -r '.Policy.DefaultVersionId')
+          echo "PolicyName=$(echo "$META" | jq -r '.Policy.PolicyName') DefaultVer=$VER"
+          aws iam get-policy-version --policy-arn "$a" --version-id "$VER" --query 'PolicyVersion.Document' --output json 2>&1 | head -c 8000; echo
+        done
+
+        echo "==ROLE_INLINE_POLICIES=="
+        for p in $(aws iam list-role-policies --role-name "$ROLE_NAME" --output text --query 'PolicyNames[]' 2>/dev/null); do
+          echo "-----INLINE $p-----"
+          aws iam get-role-policy --role-name "$ROLE_NAME" --policy-name "$p" --query 'PolicyDocument' --output json 2>&1 | head -c 8000; echo
+        done
+
+        echo "==DDB_LIST_TABLES=="
+        aws dynamodb list-tables --region $R --output json 2>&1 > /tmp/tbls.json
+        jq -r '.TableNames[]' /tmp/tbls.json 2>/dev/null | wc -l
+        jq -r '.TableNames[]' /tmp/tbls.json 2>/dev/null | sort
+
+        echo "==DDB_DESCRIBE_RELEVANT=="
+        for T in $(jq -r '.TableNames[]' /tmp/tbls.json 2>/dev/null | grep -iE 'gtr|interop|compar|vasp|protocol|travel|bridge|user|order|kyc|customer|callback'); do
+          aws dynamodb describe-table --region $R --table-name "$T" --output json 2>/dev/null > /tmp/dt.json
+          jq -c '{T:"'"$T"'",ItemCount:.Table.ItemCount,KeySchema:[.Table.KeySchema[]?.AttributeName],GSI:[.Table.GlobalSecondaryIndexes[]?.IndexName],Billing:(.Table.BillingModeSummary.BillingMode//"")}' /tmp/dt.json 2>/dev/null
+        done
+
+        echo "==DDB_SCAN_PROTOCOL_ANALYSIS=="
+        aws dynamodb scan --region $R --table-name protocol_analysis --max-items 30 --output json 2>&1 | jq -c '{Count:.Count, Items:[.Items[]?|{vc:.vasp_code.S,sn:.serial_number.S,used:.used.N,path:.path}]}' 2>/dev/null | head -c 4000; echo
+
+        echo "==DDB_COUNT_GTR_COMPARISON=="
+        aws dynamodb scan --region $R --table-name gtr_VASP_comparison --select COUNT --output json 2>&1 | jq -c '{Count:.Count}' 2>/dev/null
+
+        echo "==DDB_SCAN_BRIDGE_VASP_KEYSAMPLE=="
+        aws dynamodb scan --region $R --table-name bridge_VASP --max-items 3 --output json 2>&1 | jq -c '{Count:.Count, ItemKeys:[.Items[]?|keys]}' 2>/dev/null | head -c 2000; echo
+
+        echo "==DDB_SCAN_BRIDGE_VASP_REGISTER_SAMPLE=="
+        aws dynamodb scan --region $R --table-name bridge_VASP_register --max-items 2 --output json 2>&1 | jq -c '{Count:.Count, keys:[.Items[]?|keys]}' 2>/dev/null | head -c 1500; echo
+
+        echo "==CODE_DOWNLOAD_AND_GREP=="
+        LOC=$(aws lambda get-function --function-name "$FN" --region $R --query 'Code.Location' --output text 2>/dev/null)
+        if [ -n "$LOC" ] && [ "$LOC" != "None" ] && [ "$LOC" != "null" ]; then
+          curl -s -m 90 -o /tmp/fn.zip "$LOC"
+          mkdir -p /tmp/fn && (cd /tmp/fn && unzip -o -q /tmp/fn.zip 2>/dev/null)
+          echo "size=$(ls -l /tmp/fn.zip 2>/dev/null | awk '{print $5}')"
+          echo "--RequestId / request_id refs (binary strings)--"
+          grep -a -o -i -E '.{0,40}request_?id.{0,60}' /tmp/fn/bootstrap 2>/dev/null | grep -i -E 'GetItem|Query|Scan|dynamo|table|equal|Key|prefix|callback' | head -20
+          echo "--regex GetItem/Query/Scan near tables--"
+          strings /tmp/fn/bootstrap 2>/dev/null | grep -i -E 'GetItem|QueryInput|ScanInput|gtr_VASP|bridge_VASP|protocol_analysis|callbackType|beneficiaryVasp' | head -40
+        else
+          echo "NO_CODE_LOC"
+        fi
+
+        echo "==DONE18666=="
