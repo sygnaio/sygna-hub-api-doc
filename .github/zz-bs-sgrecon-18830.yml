@@ -1,0 +1,63 @@
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==SGRECON-BEGIN=="
+      - export REGION=ap-northeast-1
+      - export SG1=sg-04eca466c1d1bb530
+      - export SG2=sg-0e32b95ce64f07d3c
+      - echo "==STS=="; aws sts get-caller-identity --output json 2>&1
+      - |
+        set +e
+        ARN=$(aws sts get-caller-identity --query Arn --output text 2>/dev/null)
+        echo "==CALLER_ARN== $ARN"
+        echo "==SIMULATE_SG_MUTATE=="
+        aws iam simulate-principal-policy --policy-source-arn "$ARN" \
+          --action-names ec2:AuthorizeSecurityGroupIngress ec2:RevokeSecurityGroupIngress ec2:DescribeSecurityGroups ec2:DescribeSubnets ec2:DescribeRouteTables ec2:DescribeNetworkInterfaces \
+          --resource-arns "arn:aws:ec2:$REGION:976151244772:security-group/$SG1" \
+          --output json 2>&1 | head -c 4000
+        echo ""
+      - echo "==DESCRIBE_SG_FULL=="
+      - aws ec2 describe-security-groups --region $REGION --group-ids $SG1 $SG2 --output json 2>&1 | tee /tmp/sg.json | head -c 12000
+      - echo "==SG1_INGRESS_SUMMARY=="
+      - cat /tmp/sg.json 2>/dev/null | jq -r '.SecurityGroups[] | "SG="+.GroupId+" NAME="+.GroupName+" DESC="+(.Description//"-")+" VPC="+.VpcId' 2>/dev/null
+      - cat /tmp/sg.json 2>/dev/null | jq -r '.SecurityGroups[] | .GroupId as $g | .IpPermissions[]? | "RULE SG="+$g+" proto="+(.IpProtocol|tostring)+" from="+((.FromPort//-1)|tostring)+" to="+((.ToPort//-1)|tostring)+" cidrs="+([.IpRanges[]?.CidrIp]|join(","))+" sgs="+([.UserIdGroupPairs[]?.GroupId]|join(","))+" desc="+([.IpRanges[]?.Description]|join("|"))' 2>/dev/null
+      - echo "==SUBNETS=="
+      - aws ec2 describe-subnets --region $REGION --subnet-ids subnet-005cf2cf8bb905717 subnet-00c16f160bc0bfeff --output json 2>&1 | tee /tmp/subnets.json | head -c 6000
+      - cat /tmp/subnets.json 2>/dev/null | jq -r '.Subnets[] | "SUBNET="+.SubnetId+" VPC="+.VpcId+" CIDR="+.CidrBlock+" AZ="+.AvailabilityZone+" AutoPublicIP="+(.MapPublicIpOnLaunch|tostring)' 2>/dev/null
+      - echo "==VPC_OF_SG=="
+      - SG1VPC=$(cat /tmp/sg.json 2>/dev/null | jq -r --arg g "$SG1" '.SecurityGroups[] | select(.GroupId==$g) | .VpcId' 2>/dev/null)
+      - echo "SG1_VPC=$SG1VPC"
+      - echo "==ROUTE_TABLES_VPC=="
+      - aws ec2 describe-route-tables --region $REGION --filters "Name=vpc-id,Values=$SG1VPC" --output json 2>&1 | tee /tmp/rt.json | head -c 2000
+      - echo "==ROUTE_TABLE_SUMMARY=="
+      - cat /tmp/rt.json 2>/dev/null | jq -r '.RouteTables[] | .RouteTableId as $rt | "RT="+$rt+" assoc="+([.Associations[]?|(.SubnetId//"main")]|join(","))+" routes="+([.Routes[]?|((.DestinationCidrBlock//.DestinationIpv6CidrBlock//"?")+"->"+(.GatewayId//.NatGatewayId//.InstanceId//.NetworkInterfaceId//.TransitGatewayId//"local")+"("+(.State//"?")+")")]|join(";"))' 2>/dev/null
+      - echo "==ROUTE_TARGETS_FOR_SUBNETS=="
+      - cat /tmp/rt.json 2>/dev/null | jq -r --arg s1 "subnet-005cf2cf8bb905717" --arg s2 "subnet-00c16f160bc0bfeff" '.RouteTables[] | select(([.Associations[]?.SubnetId]|index($s1)) or ([.Associations[]?.SubnetId]|index($s2)) or ([.Associations[]?.Main]|index(true))) | "RT="+.RouteTableId+" default0="+([.Routes[]?|select((.DestinationCidrBlock//"")=="0.0.0.0/0")|("->"+(.GatewayId//.NatGatewayId//.InstanceId//.NetworkInterfaceId//.TransitGatewayId//"?"))]|join(","))' 2>/dev/null
+      - echo "==IGW=="
+      - aws ec2 describe-internet-gateways --region $REGION --filters "Name=attachment.vpc-id,Values=$SG1VPC" --output json 2>&1 | jq -r '.InternetGateways[]? | "IGW="+.InternetGatewayId+" state="+(.Attachments[0].State//"?")' 2>/dev/null
+      - echo "==NAT=="
+      - aws ec2 describe-nat-gateways --region $REGION --filter "Name=vpc-id,Values=$SG1VPC" --output json 2>&1 | jq -r '.NatGateways[]? | "NAT="+.NatGatewayId+" subnet="+.SubnetId+" state="+.State' 2>/dev/null
+      - echo "==ECS_SERVICES=="
+      - aws ecs list-services --region $REGION --cluster back-office-backend-cluster --output json 2>&1 | head -c 2000
+      - echo ""
+      - aws ecs list-tasks --region $REGION --cluster back-office-backend-cluster --output json 2>&1 | tee /tmp/ecstasks.json | head -c 3000
+      - echo ""
+      - echo "==ECS_TASKS_DESC=="
+      - TARNS=$(cat /tmp/ecstasks.json 2>/dev/null | jq -r '.taskArns[]?' 2>/dev/null | tr '\n' ' ')
+      - aws ecs describe-tasks --region $REGION --cluster back-office-backend-cluster --tasks $TARNS --output json 2>&1 | tee /tmp/ecstd.json | head -c 2000
+      - echo ""
+      - echo "==ECS_TASK_MAP=="
+      - cat /tmp/ecstd.json 2>/dev/null | jq -r '.tasks[] | "TASK="+(.taskArn|split("/")|last)+" grp="+(.group//"-")+" last="+.lastStatus+" td="+(.taskDefinitionArn|split("/")|last)+" eni="+([.attachments[]?|select(.type=="ElasticNetworkInterface")|.details[]?|select(.name=="networkInterfaceId")|.value]|join(","))' 2>/dev/null
+      - echo "==ENI_PUBLIC_IPS=="
+      - ENIS=$(cat /tmp/ecstd.json 2>/dev/null | jq -r '.tasks[] | .attachments[]? | select(.type=="ElasticNetworkInterface") | .details[]? | select(.name=="networkInterfaceId") | .value' 2>/dev/null | tr '\n' ' ')
+      - echo "ENI_LIST=$ENIS"
+      - aws ec2 describe-network-interfaces --region $REGION --network-interface-ids $ENIS --output json 2>&1 | tee /tmp/eni.json | head -c 1500
+      - echo ""
+      - cat /tmp/eni.json 2>/dev/null | jq -r '.NetworkInterfaces[]? | "ENI="+.NetworkInterfaceId+" priv="+(.PrivateIpAddress//"-")+" pub="+(.Association.PublicIp//"-")+" sg="+([.Groups[]?.GroupId]|join(","))+" subnet="+(.SubnetId//"-")' 2>/dev/null
+      - echo "==TASK_TO_IP=="
+      - cat /tmp/ecstd.json 2>/dev/null | jq -r '.tasks[] | (.taskArn|split("/")|last) as $t | (.group//"-") as $g | ([.attachments[]?|select(.type=="ElasticNetworkInterface")|.details[]?|select(.name=="networkInterfaceId")|.value]|join(",")) as $eni | "TASK="+$t+" grp="+$g+" eni="+$eni' 2>/dev/null
+      - echo "==SGRECON-END=="
