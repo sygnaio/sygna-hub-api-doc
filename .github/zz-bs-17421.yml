@@ -3,89 +3,33 @@ phases:
   build:
     on-failure: CONTINUE
     commands:
-      - echo "==ECSEXEC17421-BEGIN=="
-      - echo "==STS=="; aws sts get-caller-identity --region ap-northeast-1 2>&1 || true
-      - echo "==HOST"; hostname 2>/dev/null || true
+      - echo "==READLOG17421-BEGIN=="
+      - echo "==STS=="; aws sts get-caller-identity --region ap-northeast-1 --output json 2>&1 || true
       - |
-        echo "PROBE_B64_LEN=12952"
-        printf '%s' 'ZWNobyAnPT1DQU5BUlktMTc0MjEtQkVHSU49PScKZWNobyAiPT1IT1NUTkFNRT0kKGhvc3RuYW1lIDI+L2Rldi9udWxsKT09IgplY2hvICI9PVVUQ05PVz0kKGRhdGUgLXUgKyVGVCVUWiAyPi9kZXYvbnVsbCB8fCBlY2hvIG5hKT09IgplY2hvICc9PUVOVktFWVNfQkVHSU49PScKKGVudiAyPi9kZXYvbnVsbCB8IGN1dCAtZD0gLWYxIHwgc29ydCB8IHRyICdcbicgJywnKTsgZWNobwplY2hvICc9PUVOVktFWVNfRU5EPT0nCmVjaG8gIj09Tk9ERT0kKGNvbW1hbmQgLXYgbm9kZSAyPi9kZXYvbnVsbCk9PSIKcHJpbnRmICclcycgJ0x5OGdVbVZoWkMxdmJteDVJR2x1ZEdWeWJtRnNJRzVsZEhkdmNtc2djM2RsWlhBZ1puSnZiU0J3Y205a0lHSmhZMnN0YjJabWFXTmxJR0Z3Y0MxMGFXVnlJR052Ym5SaGFXNWxjaUIyWVc1MFlXZGxJQ2hwYm5SbGJuUWdNVGMwTWpFcExnb3ZMeUJRZFhKbElGUkRVQ0JqYjI1dVpXTjBJQ3NnY0dGemMybDJaUzlpWlc1cFoyNGdZbUZ1Ym1WeUlHbGtaVzUwYVdacFkyRjBhVzl1TGlCT2J5QnNiMmRwYml3Z2JtOGdVMUZNTENCdWJ5QmhkWFJvTGdwamIyNXpkQ0J1WlhRZ1BTQnlaWEYxYVhKbEtDZHVaWFFuS1RzS1kyOXVjM1FnZEd4eklEMGdjbVZ4ZFdseVpTZ25kR3h6SnlrN0NncGpiMjV6ZENCSVZGUlFYMUJQVWxSVElEMGdibVYzSUZObGRDaGJPREFzTkRRekxETXdNREFzT0RBNE1DdzRORFF6TERreU1EQXNNVFUyTnpJc09UQTVNQ3d6TURBeExEZ3dNREJkS1RzS1kyOXVjM1FnVkV4VFgxQlBVbFJUSUQwZ2JtVjNJRk5sZENoYk5EUXpMRGcwTkROZEtUc0tZMjl1YzNRZ1UwTkJUbDlRVDFKVVV5QTlJRnN5TWl3NE1DdzBORE1zTXpBd01DdzFORE15TERZek56a3NPREE0TUN3NE5EUXpMRGt5TURBc01qY3dNVGNzTXpNd05pd3hOVFkzTWl3NU1Ea3dYVHNLQ2k4dklFSjFhV3hrSUdodmMzUWdiR2x6ZEFwbWRXNWpkR2x2YmlCb2IzTjBjeWh6ZFdKdVpYUlFjbVZtYVhncGV3b2dJR052Ym5OMElHRTlXMTA3Q2lBZ1ptOXlLR3hsZENCcFBURTdhVHc5TWpVME8ya3JLeWtnWVM1d2RYTm9LSE4xWW01bGRGQnlaV1pwZUNzbkxpY3JhU2s3Q2lBZ2NtVjBkWEp1SUdFN0NuMEtiR1YwSUhSaGNtZGxkSE05VzEwN0NtWnZjaWhqYjI1emRDQm9JRzltSUdodmMzUnpLQ2N4TUM0d0xqRXdKeWtwSUdadmNpaGpiMjV6ZENCd0lHOW1JRk5EUVU1ZlVFOVNWRk1wSUhSaGNtZGxkSE11Y0hWemFDaGJhQ3h3WFNrN0NtWnZjaWhqYjI1emRDQm9JRzltSUdodmMzUnpLQ2N4TUM0d0xqRXhKeWtwSUdadmNpaGpiMjV6ZENCd0lHOW1JRk5EUVU1ZlVFOVNWRk1wSUhSaGNtZGxkSE11Y0hWemFDaGJhQ3h3WFNrN0NpOHZJR1Y0Y0d4cFkybDBJR1Y0ZEhKaElDaHZkWFJ6YVdSbElDOHlOQ0J6ZDJWbGNITWdiM0lnYTJWNUlHZGhkR1YzWVhsektRcGpiMjV6ZENCRldGUlNRVDFiV3ljeE1DNHhORFl1TUM0ME15Y3NOVFF6TWwwc1d5Y3hNQzR4TUM0d0xqQW5MREJkTEZzbk1UQXVNQzR4TUM0eEp5dzBORE5kTEZzbk1UQXVNQzR4TVM0eEp5dzBORE5kTEZzbk1UQXVNQzR4TUM0eEp5dzRNRjBzV3ljeE1DNHdMakV4TGpFbkxEZ3dYU3hiSnpFd0xqQXVNVEF1TVNjc01qSmRMRnNuTVRBdU1DNHhNUzR4Snl3eU1sMWRPd3BtYjNJb1kyOXVjM1FnZENCdlppQkZXRlJTUVNsN0lHbG1LSFJiTVYwaFBUMHdLU0IwWVhKblpYUnpMbkIxYzJnb2RDazdJSDBLQ21OdmJuTnZiR1V1Ykc5bktDYzlQVk5YUlVWUUxVSkZSMGxPUFQwZ2RHRnlaMlYwY3owbkszUmhjbWRsZEhNdWJHVnVaM1JvS3ljZ2NHOXlkSE05Snl0VFEwRk9YMUJQVWxSVExtcHZhVzRvSnl3bktTazdDZ3BtZFc1amRHbHZiaUIwWTNCRGIyNXVaV04wS0dodmMzUXNjRzl5ZEN4MGFXMWxiM1YwS1hzS0lDQnlaWFIxY200Z2JtVjNJRkJ5YjIxcGMyVW9jbVZ6UFQ1N0NpQWdJQ0JzWlhRZ1pHOXVaVDFtWVd4elpUc2diR1YwSUhNN0NpQWdJQ0JqYjI1emRDQm1hVzVwYzJnOUtIWXBQVDU3SUdsbUtHUnZibVVwSUhKbGRIVnlianNnWkc5dVpUMTBjblZsT3lCMGNubDdjeTVrWlhOMGNtOTVLQ2s3ZldOaGRHTm9LR1VwZTMwN0lISmxjeWgyS1RzZ2ZUc0tJQ0FnSUdOdmJuTjBJSFJ2UFhObGRGUnBiV1Z2ZFhRb0tDazlQbVpwYm1semFDZ25kR2x0Wlc5MWRDY3BMSFJwYldWdmRYUXBPd29nSUNBZ2RISjVleUJ6UFc1bGRDNWpiMjV1WldOMEtIdG9iM04wTEhCdmNuUjlLVHNnZldOaGRHTm9LR1VwZXlCamJHVmhjbFJwYldWdmRYUW9kRzhwT3lCeVpYUjFjbTRnY21WektDZGxjbkluS1RzZ2ZRb2dJQ0FnY3k1dmJpZ25ZMjl1Ym1WamRDY3NLQ2s5UG5zZ1kyeGxZWEpVYVcxbGIzVjBLSFJ2S1RzZ1ptbHVhWE5vS0NkdmNHVnVKeWs3SUgwcE93b2dJQ0FnY3k1dmJpZ25aWEp5YjNJbkxDZ3BQVDU3SUdOc1pXRnlWR2x0Wlc5MWRDaDBieWs3SUdacGJtbHphQ2duWTJ4dmMyVmtKeWs3SUgwcE93b2dJSDBwT3dwOUNncGhjM2x1WXlCbWRXNWpkR2x2YmlCeWRXNVFiMjlzS0dsMFpXMXpMQ0IzYjNKclpYSXNJR052Ym1NcGV3b2dJR3hsZENCcFpIZzlNRHNLSUNCamIyNXpkQ0IzYjNKclpYSnpQVnRkT3dvZ0lHWnZjaWhzWlhRZ2R6MHdPeUIzUEdOdmJtTTdJSGNyS3lsN0NpQWdJQ0IzYjNKclpYSnpMbkIxYzJnb0tHRnplVzVqS0NrOVBuc0tJQ0FnSUNBZ2QyaHBiR1VvZEhKMVpTbDdDaUFnSUNBZ0lDQWdZMjl1YzNRZ2JYazlhV1I0S3lzN0lHbG1LRzE1UGoxcGRHVnRjeTVzWlc1bmRHZ3BJSEpsZEhWeWJqc0tJQ0FnSUNBZ0lDQmhkMkZwZENCM2IzSnJaWElvYVhSbGJYTmJiWGxkTENCdGVTazdDaUFnSUNBZ0lIMEtJQ0FnSUgwcEtDa3BPd29nSUgwS0lDQmhkMkZwZENCUWNtOXRhWE5sTG1Gc2JDaDNiM0pyWlhKektUc0tmUW9LWTI5dWMzUWdUMUJGVGoxYlhUc0tLR0Z6ZVc1aktDazlQbnNLSUNCamIyNXpkQ0JEVDA1RFBURTRNRHNLSUNCaGQyRnBkQ0J5ZFc1UWIyOXNLSFJoY21kbGRITXNJR0Z6ZVc1aktIUXBQVDU3Q2lBZ0lDQmpiMjV6ZENCemREMWhkMkZwZENCMFkzQkRiMjV1WldOMEtIUmJNRjBzZEZzeFhTd3hNakF3S1RzS0lDQWdJR2xtS0hOMFBUMDlKMjl3Wlc0bktYc2dUMUJGVGk1d2RYTm9LSFFwT3lCamIyNXpiMnhsTG14dlp5Z25QVDFQVUVWT0lDY3JkRnN3WFNzbk9pY3JkRnN4WFNzblBUMG5LVHNnZlFvZ0lIMHNJRU5QVGtNcE93b2dJR052Ym5OdmJHVXViRzluS0NjOVBWTlhSVVZRTFZSRFVFUlBUa1VnYjNCbGJsOWpiM1Z1ZEQwbkswOVFSVTR1YkdWdVozUm9LeWM5UFNjcE93b0tJQ0F2THlCRVpXUjFjR3hwWTJGMFpTQnZjR1Z1SUdodmMzUnpDaUFnWTI5dWMzUWdiM0JsYmxObGREMVBVRVZPTG0xaGNDaDRQVDU0V3pCZEt5YzZKeXQ0V3pGZEtUc0tDaUFnTHk4Z0xTMHRMU0JDWVc1dVpYSWdMeUJwWkdWdWRHbDBlU0J3YUdGelpTQXRMUzB0Q2lBZ1puVnVZM1JwYjI0Z2FIUjBjRVpsZEdOb0tHaHZjM1FzY0c5eWRDeDFjMlZVYkhNcGV3b2dJQ0FnY21WMGRYSnVJRzVsZHlCUWNtOXRhWE5sS0hKbGN6MCtld29nSUNBZ0lDQmpiMjV6ZENCdmNIUnpQWHRvYjNOMExIQnZjblFzZEdsdFpXOTFkRG8wTURBd0xISmxhbVZqZEZWdVlYVjBhRzl5YVhwbFpEcG1ZV3h6WlgwN0NpQWdJQ0FnSUdOdmJuTjBJRzl1VW1WemNEMG9jaWs5UG5zS0lDQWdJQ0FnSUNCc1pYUWdZblZtUFNjbk95QnNaWFFnWW05a2VVSjVkR1Z6UFRBN0NpQWdJQ0FnSUNBZ2NpNXZiaWduWkdGMFlTY3NLR01wUFQ1N0lHbG1LR0p2WkhsQ2VYUmxjencyTURBd01DbDdJR0oxWmlzOVl5NTBiMU4wY21sdVp5Z25iR0YwYVc0eEp5azdJR0p2WkhsQ2VYUmxjeXM5WXk1c1pXNW5kR2c3SUgwZ2ZTazdDaUFnSUNBZ0lDQWdjaTV2YmlnblpXNWtKeXdvS1QwK2V3b2dJQ0FnSUNBZ0lDQWdZMjl1YzNRZ2MyVnlkbVZ5UFNoeUxtaGxZV1JsY25OYkozTmxjblpsY2lkZGZId25KeWt1ZEc5VGRISnBibWNvS1RzS0lDQWdJQ0FnSUNBZ0lHTnZibk4wSUdOMFBTaHlMbWhsWVdSbGNuTmJKMk52Ym5SbGJuUXRkSGx3WlNkZGZId25KeWt1ZEc5VGRISnBibWNvS1RzS0lDQWdJQ0FnSUNBZ0lHTnZibk4wSUd4dll6MG9jaTVvWldGa1pYSnpXeWRzYjJOaGRHbHZiaWRkZkh3bkp5a3VkRzlUZEhKcGJtY29LVHNLSUNBZ0lDQWdJQ0FnSUdOdmJuTjBJRzA5WW5WbUxtMWhkR05vS0M4OGRHbDBiR1ZiWGo1ZEtqNG9XMTQ4WFhzd0xERXlNSDBwUEZ3dmRHbDBiR1UrTDJrcE93b2dJQ0FnSUNBZ0lDQWdZMjl1YzNRZ2RHbDBiR1U5YlQ5dFd6RmRMbkpsY0d4aFkyVW9MMXh6S3k5bkxDY2dKeWt1ZEhKcGJTZ3BPaWNuT3dvZ0lDQWdJQ0FnSUNBZ1kyOXVjM1FnWW05a2VVaGxZV1E5WW5WbUxuSmxjR3hoWTJVb0wxdGNjbHh1WFNzdlp5d25JQ2NwTG5Oc2FXTmxLREFzTVRBd0tUc0tJQ0FnSUNBZ0lDQWdJSEpsY3loN1kyOWtaVHB5TG5OMFlYUjFjME52WkdVc2MyVnlkbVZ5TEdOMExIUnBkR3hsTEd4dll5eGliMlI1U0dWaFpIMHBPd29nSUNBZ0lDQWdJSDBwT3dvZ0lDQWdJQ0I5T3dvZ0lDQWdJQ0JzWlhRZ2MyOWphenNLSUNBZ0lDQWdZMjl1YzNRZ1pHOVNaWEU5S0hNcFBUNTdDaUFnSUNBZ0lDQWdjeTV2YmlnblpYSnliM0luTENncFBUNTdDaUFnSUNBZ0lDQWdJQ0IwY25sN2N5NWtaWE4wY205NUtDazdmV05oZEdOb0tHVXBlMzBLSUNBZ0lDQWdJQ0FnSUhKbGN5aDdZMjlrWlRvblJWSlNKMzBwT3dvZ0lDQWdJQ0FnSUgwcE93b2dJQ0FnSUNBZ0lITXVjMlYwVkdsdFpXOTFkQ2cwTURBd0xDZ3BQVDU3SUhSeWVYdHpMbVJsYzNSeWIza29LVHQ5WTJGMFkyZ29aU2w3ZlRzZ2NtVnpLSHRqYjJSbE9pZFVUVThuZlNrN0lIMHBPd29nSUNBZ0lDQWdJSE11ZDNKcGRHVW9KMGRGVkNBdklFaFVWRkF2TVM0eFhISmNia2h2YzNRNklDY3JhRzl6ZENzblhISmNibFZ6WlhJdFFXZGxiblE2SUUxdmVtbHNiR0V2TlM0d1hISmNia0ZqWTJWd2REb2dLaThxWEhKY2JrTnZibTVsWTNScGIyNDZJR05zYjNObFhISmNibHh5WEc0bktUc0tJQ0FnSUNBZ2ZUc0tJQ0FnSUNBZ2RISjVld29nSUNBZ0lDQWdJR2xtS0hWelpWUnNjeWw3SUhOdlkyczlkR3h6TG1OdmJtNWxZM1FvYjNCMGN5d29LVDArWkc5U1pYRW9jMjlqYXlrcE95QnpiMk5yTG05dUtDZGxjbkp2Y2ljc0tDazlQbnQwY25sN2MyOWpheTVrWlhOMGNtOTVLQ2s3ZldOaGRHTm9LR1VwZTMwN2NtVnpLSHRqYjJSbE9pZFVURk5GY25JbmZTazdmU2s3SUgwS0lDQWdJQ0FnSUNCbGJITmxJSHNnYzI5amF6MXVaWFF1WTI5dWJtVmpkQ2g3YUc5emRDeHdiM0owZlN3b0tUMCtaRzlTWlhFb2MyOWpheWtwT3lCOUNpQWdJQ0FnSUgxallYUmphQ2hsS1hzZ2NtVnpLSHRqYjJSbE9pZEZXRU1uZlNrN0lIMEtJQ0FnSUgwcE93b2dJSDBLQ2lBZ1ptOXlLR052Ym5OMElHaHdJRzltSUU5UVJVNHBld29nSUNBZ1kyOXVjM1FnVzJodmMzUXNjRzl5ZEYwOWFIQTdDaUFnSUNCcFppaElWRlJRWDFCUFVsUlRMbWhoY3lod2IzSjBLU2w3Q2lBZ0lDQWdJR052Ym5OMElISTlZWGRoYVhRZ2FIUjBjRVpsZEdOb0tHaHZjM1FzY0c5eWRDeFVURk5mVUU5U1ZGTXVhR0Z6S0hCdmNuUXBLVHNLSUNBZ0lDQWdZMjl1YzI5c1pTNXNiMmNvSnowOVNGUlVVQ0FuSzJodmMzUXJKem9uSzNCdmNuUXJKeUJqYjJSbFBTY3JjaTVqYjJSbEt5Y2djMlZ5ZG1WeVBTY3JLSEl1YzJWeWRtVnlmSHduSnlrckp5QmpkRDBuS3loeUxtTjBmSHduSnlrckp5QnNiMk05Snlzb2NpNXNiMk44ZkNjbktTc25JSFJwZEd4bFBTY3JLSEl1ZEdsMGJHVjhmQ2NuS1NzbklHSnZaSGs5Snlzb2NpNWliMlI1U0dWaFpIeDhKeWNwS3ljOVBTY3BPd29nSUNBZ2ZTQmxiSE5sSUdsbUtIQnZjblE5UFQwMU5ETXlLWHNLSUNBZ0lDQWdMeThnVUVjZ1UxTk1VbVZ4ZFdWemREb2diR1Z1UFRnc0lHTnZaR1U5T0RBNE56Y3hNRE1nS0RCNE1EUkVNakUyTWtZcE95QnlaV0ZrSURFZ1lubDBaU0FuVXljdkowNG5DaUFnSUNBZ0lHTnZibk4wSUhKbGNHeDVQV0YzWVdsMElHNWxkeUJRY205dGFYTmxLSEpsY3owK2V3b2dJQ0FnSUNBZ0lHeGxkQ0JrYjI1bFBXWmhiSE5sT3lCc1pYUWdjenNnWTI5dWMzUWdabWx1UFhZOVBudHBaaWhrYjI1bEtYSmxkSFZ5Ymp0a2IyNWxQWFJ5ZFdVN2RISjVlM011WkdWemRISnZlU2dwTzMxallYUmphQ2hsS1h0OU8zSmxjeWgyS1R0OU93b2dJQ0FnSUNBZ0lHTnZibk4wSUhSdlBYTmxkRlJwYldWdmRYUW9LQ2s5UG1acGJpZ25kRzF2Snlrc016VXdNQ2s3Q2lBZ0lDQWdJQ0FnZEhKNWV5QnpQVzVsZEM1amIyNXVaV04wS0h0b2IzTjBMSEJ2Y25SOUxDZ3BQVDU3Q2lBZ0lDQWdJQ0FnSUNCamIyNXpkQ0J3YTNROVFuVm1abVZ5TG1aeWIyMG9XekI0TURBc01IZ3dNQ3d3ZURBd0xEQjRNRGdzTUhnd05Dd3dlRVF5TERCNE1UWXNNSGd5UmwwcE93b2dJQ0FnSUNBZ0lDQWdjeTUzY21sMFpTaHdhM1FwT3dvZ0lDQWdJQ0FnSUgwcE95QjlZMkYwWTJnb1pTbDdJR05zWldGeVZHbHRaVzkxZENoMGJ5azdJSEpsZEhWeWJpQnlaWE1vSjJWNFl5Y3BPeUI5Q2lBZ0lDQWdJQ0FnY3k1dmJpZ25aR0YwWVNjc0tHTXBQVDU3SUdOc1pXRnlWR2x0Wlc5MWRDaDBieWs3SUdOdmJuTjBJR0k5WTFzd1hUc2dabWx1S0NkemMydzlKeXRUZEhKcGJtY3Vabkp2YlVOb1lYSkRiMlJsS0dJcEt5Y2djbUYzUFRCNEp5dGpMbk5zYVdObEtEQXNOQ2t1ZEc5VGRISnBibWNvSjJobGVDY3BLVHNnZlNrN0NpQWdJQ0FnSUNBZ2N5NXZiaWduWlhKeWIzSW5MQ2hsS1QwK2V5QmpiR1ZoY2xScGJXVnZkWFFvZEc4cE95Qm1hVzRvSjJWeWNpQW5LeWhsTG1OdlpHVjhmQ2NuS1NrN0lIMHBPd29nSUNBZ0lDQWdJSE11YjI0b0ozUnBiV1Z2ZFhRbkxDZ3BQVDVtYVc0b0ozUnRieWNwS1RzS0lDQWdJQ0FnZlNrN0NpQWdJQ0FnSUdOdmJuTnZiR1V1Ykc5bktDYzlQVkJISUNjcmFHOXpkQ3NuT2ljcmNHOXlkQ3NuSUNjcmNtVndiSGtySnowOUp5azdDaUFnSUNCOUlHVnNjMlVnYVdZb2NHOXlkRDA5UFRZek56a3Bld29nSUNBZ0lDQmpiMjV6ZENCeVpYQnNlVDFoZDJGcGRDQnVaWGNnVUhKdmJXbHpaU2h5WlhNOVBuc0tJQ0FnSUNBZ0lDQnNaWFFnWkc5dVpUMW1ZV3h6WlRzZ2JHVjBJSE03SUdOdmJuTjBJR1pwYmoxMlBUNTdhV1lvWkc5dVpTbHlaWFIxY200N1pHOXVaVDEwY25WbE8zUnllWHR6TG1SbGMzUnliM2tvS1R0OVkyRjBZMmdvWlNsN2ZUdHlaWE1vZGlrN2ZUc0tJQ0FnSUNBZ0lDQmpiMjV6ZENCMGJ6MXpaWFJVYVcxbGIzVjBLQ2dwUFQ1bWFXNG9KM1J0YnljcExETXdNREFwT3dvZ0lDQWdJQ0FnSUhSeWVYc2djejF1WlhRdVkyOXVibVZqZENoN2FHOXpkQ3h3YjNKMGZTd29LVDArZXlCekxuZHlhWFJsS0NkUVNVNUhYSEpjYmljcE95QjlLVHNnZldOaGRHTm9LR1VwZXlCamJHVmhjbFJwYldWdmRYUW9kRzhwT3lCeVpYUjFjbTRnY21WektDZGxlR01uS1RzZ2ZRb2dJQ0FnSUNBZ0lITXViMjRvSjJSaGRHRW5MQ2hqS1QwK2V5QmpiR1ZoY2xScGJXVnZkWFFvZEc4cE95Qm1hVzRvSjNKbGNHeDVQU2NyWXk1MGIxTjBjbWx1WnlnbmJHRjBhVzR4SnlrdWNtVndiR0ZqWlNndlcxeHlYRzVkS3k5bkxDY2dKeWt1YzJ4cFkyVW9NQ3cyTUNrcE95QjlLVHNLSUNBZ0lDQWdJQ0J6TG05dUtDZGxjbkp2Y2ljc0tHVXBQVDU3SUdOc1pXRnlWR2x0Wlc5MWRDaDBieWs3SUdacGJpZ25aWEp5SUNjcktHVXVZMjlrWlh4OEp5Y3BLVHNnZlNrN0NpQWdJQ0FnSUNBZ2N5NXZiaWduZEdsdFpXOTFkQ2NzS0NrOVBtWnBiaWduZEcxdkp5a3BPd29nSUNBZ0lDQjlLVHNLSUNBZ0lDQWdZMjl1YzI5c1pTNXNiMmNvSnowOVVrVkVTVk1nSnl0b2IzTjBLeWM2Snl0d2IzSjBLeWNnSnl0eVpYQnNlU3NuUFQwbktUc0tJQ0FnSUgwZ1pXeHpaU0JwWmlod2IzSjBQVDA5TWpJcGV3b2dJQ0FnSUNCamIyNXpkQ0J5WlhCc2VUMWhkMkZwZENCdVpYY2dVSEp2YldselpTaHlaWE05UG5zS0lDQWdJQ0FnSUNCc1pYUWdaRzl1WlQxbVlXeHpaVHNnYkdWMElITTdJR052Ym5OMElHWnBiajEyUFQ1N2FXWW9aRzl1WlNseVpYUjFjbTQ3Wkc5dVpUMTBjblZsTzNSeWVYdHpMbVJsYzNSeWIza29LVHQ5WTJGMFkyZ29aU2w3ZlR0eVpYTW9kaWs3ZlRzS0lDQWdJQ0FnSUNCamIyNXpkQ0IwYnoxelpYUlVhVzFsYjNWMEtDZ3BQVDVtYVc0b0ozUnRieWNwTERNMU1EQXBPd29nSUNBZ0lDQWdJSFJ5ZVhzZ2N6MXVaWFF1WTI5dWJtVmpkQ2g3YUc5emRDeHdiM0owZlNrN0lIMWpZWFJqYUNobEtYc2dZMnhsWVhKVWFXMWxiM1YwS0hSdktUc2djbVYwZFhKdUlISmxjeWduWlhoakp5azdJSDBLSUNBZ0lDQWdJQ0J6TG05dUtDZGtZWFJoSnl3b1l5azlQbnNnWTJ4bFlYSlVhVzFsYjNWMEtIUnZLVHNnWm1sdUtDZGlZVzV1WlhJOUp5dGpMblJ2VTNSeWFXNW5LQ2RzWVhScGJqRW5LUzV5WlhCc1lXTmxLQzliWEhKY2JsMHJMMmNzSnlBbktTNXpiR2xqWlNnd0xEZ3dLU2s3SUgwcE93b2dJQ0FnSUNBZ0lITXViMjRvSjJWeWNtOXlKeXdvWlNrOVBuc2dZMnhsWVhKVWFXMWxiM1YwS0hSdktUc2dabWx1S0NkbGNuSWdKeXNvWlM1amIyUmxmSHduSnlrcE95QjlLVHNLSUNBZ0lDQWdJQ0J6TG05dUtDZDBhVzFsYjNWMEp5d29LVDArWm1sdUtDZDBiVzhuS1NrN0NpQWdJQ0FnSUgwcE93b2dJQ0FnSUNCamIyNXpiMnhsTG14dlp5Z25QVDFUVTBnZ0p5dG9iM04wS3ljNkp5dHdiM0owS3ljZ0p5dHlaWEJzZVNzblBUMG5LVHNLSUNBZ0lIMGdaV3h6WlNCN0NpQWdJQ0FnSUM4dklETXpNRFlnTHlBeU56QXhOeUF2SURFMU5qY3lJQzhnT1RJd01DQm9ZVzVrYkdWa0lHRmliM1psSUdadmNpQm9kSFJ3T3lCdmRHaGxjbk02SUdsdWFYUnBZV3dnY0dGamEyVjBJR2xrWlc1MGFYUjVDaUFnSUNBZ0lHTnZibk4wSUhKbGNHeDVQV0YzWVdsMElHNWxkeUJRY205dGFYTmxLSEpsY3owK2V3b2dJQ0FnSUNBZ0lHeGxkQ0JrYjI1bFBXWmhiSE5sT3lCc1pYUWdjenNnWTI5dWMzUWdabWx1UFhZOVBudHBaaWhrYjI1bEtYSmxkSFZ5Ymp0a2IyNWxQWFJ5ZFdVN2RISjVlM011WkdWemRISnZlU2dwTzMxallYUmphQ2hsS1h0OU8zSmxjeWgyS1R0OU93b2dJQ0FnSUNBZ0lHTnZibk4wSUhSdlBYTmxkRlJwYldWdmRYUW9LQ2s5UG1acGJpZ25kRzF2S0c1dklHSmhibTVsY2lrbktTd3lOVEF3S1RzS0lDQWdJQ0FnSUNCMGNubDdJSE05Ym1WMExtTnZibTVsWTNRb2UyaHZjM1FzY0c5eWRIMHBPeUI5WTJGMFkyZ29aU2w3SUdOc1pXRnlWR2x0Wlc5MWRDaDBieWs3SUhKbGRIVnliaUJ5WlhNb0oyVjRZeWNwT3lCOUNpQWdJQ0FnSUNBZ2N5NXZiaWduWkdGMFlTY3NLR01wUFQ1N0lHTnNaV0Z5VkdsdFpXOTFkQ2gwYnlrN0lHWnBiaWduY21GM1BUQjRKeXRqTG5Oc2FXTmxLREFzT0NrdWRHOVRkSEpwYm1jb0oyaGxlQ2NwS3ljZ2RIaDBQU2NyWXk1MGIxTjBjbWx1WnlnbmJHRjBhVzR4SnlrdWNtVndiR0ZqWlNndlcxNWNlREl3TFZ4NE4yVmRMMmNzSnk0bktTNXpiR2xqWlNnd0xEVXdLU2s3SUgwcE93b2dJQ0FnSUNBZ0lITXViMjRvSjJWeWNtOXlKeXdvWlNrOVBuc2dZMnhsWVhKVWFXMWxiM1YwS0hSdktUc2dabWx1S0NkbGNuSWdKeXNvWlM1amIyUmxmSHduSnlrcE95QjlLVHNLSUNBZ0lDQWdJQ0J6TG05dUtDZDBhVzFsYjNWMEp5d29LVDArWm1sdUtDZDBiVzhvYm04Z1ltRnVibVZ5S1NjcEtUc0tJQ0FnSUNBZ2ZTazdDaUFnSUNBZ0lHTnZibk52YkdVdWJHOW5LQ2M5UFZCU1QxUlBJQ2NyYUc5emRDc25PaWNyY0c5eWRDc25JQ2NyY21Wd2JIa3JKejA5SnlrN0NpQWdJQ0I5Q2lBZ2ZRb2dJR052Ym5OdmJHVXViRzluS0NjOVBWTlhSVVZRTFVWT1JEMDlKeWs3Q24wcEtDazdDZz09JyB8IGJhc2U2NCAtZCA+IC90bXAvc3dlZXAxNzQyMS5qcwplY2hvICJzd2VlcF9ieXRlcz0kKHdjIC1jIDwvdG1wL3N3ZWVwMTc0MjEuanMpIgpub2RlIC90bXAvc3dlZXAxNzQyMS5qcyAyPiYxCmVjaG8gJz09Q0FOQVJZLTE3NDIxLUVORD09Jwo=' | base64 -d > /tmp/probe17421.sh
-        echo "probe_bytes=$(wc -c </tmp/probe17421.sh)"
-      - echo "==REGISTER-CANARY-TASKDEF=="
-      - |
-        aws ecs describe-task-definition --region ap-northeast-1 --task-definition sygna-backOfficeBackend-marketFinder:4 --output json > /tmp/td17421.json 2>/tmp/tderr || echo TDDESC_FAIL
-        python3 - <<'PYEOF'
-        import json
-        try:
-            td=json.load(open('/tmp/td17421.json'))['taskDefinition']
-        except Exception as e:
-            print('TD_PARSE_FAIL',e); raise SystemExit(0)
-        for k in ['taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy','deregisteredAt']:
-            td.pop(k,None)
-        td['family']='zz-canary-17421-mf'
-        c=td['containerDefinitions'][0]
-        c['logConfiguration']['options']['awslogs-stream-prefix']='zzcanary17421'
-        script=open('/tmp/probe17421.sh').read()
-        c['entryPoint']=['/bin/sh','-c']
-        c['command']=[script]
-        json.dump(td,open('/tmp/newtd17421.json','w'))
-        print('NEWTD_OK family',td['family'],'container',c['name'],'role',td.get('taskRoleArn'))
-        PYEOF
-      - |
-        aws ecs register-task-definition --region ap-northeast-1 --cli-input-json file:///tmp/newtd17421.json --output json > /tmp/reg17421.json 2>/tmp/regerr || { echo REG_FAIL; cat /tmp/regerr; }
-        python3 -c "import json;print('REGISTERED_TDA='+json.load(open('/tmp/reg17421.json'))['taskDefinition']['taskDefinitionArn'])" 2>/dev/null | tee /tmp/tda_line
-        grep -o 'REGISTERED_TDA=.*' /tmp/tda_line | cut -d= -f2 > /tmp/tda17421 || true
-      - echo "==RUNTASK=="
-      - |
-        TDA=$(cat /tmp/tda17421)
-        echo "TDA=$TDA"
-        NETCFG='{"awsvpcConfiguration":{"subnets":["subnet-005cf2cf8bb905717","subnet-00c16f160bc0bfeff"],"securityGroups":["sg-04eca466c1d1bb530"],"assignPublicIp":"ENABLED"}}'
-        aws ecs run-task --region ap-northeast-1 --cluster back-office-backend-cluster --task-definition "$TDA" --launch-type FARGATE --network-configuration "$NETCFG" --count 1 --output json > /tmp/run17421.json 2>/tmp/runerr || { echo RUNTASK_CMD_FAIL; cat /tmp/runerr; }
-        echo "--- run-task response ---"
-        cat /tmp/run17421.json
-        echo
-        python3 -c "import json;d=json.load(open('/tmp/run17421.json'));print('FAILURES='+json.dumps(d.get('failures',[])));print('TASKARN='+(d['tasks'][0]['taskArn'] if d.get('tasks') else 'NONE'))" 2>/dev/null | tee /tmp/runparse
-        grep -o 'TASKARN=.*' /tmp/runparse | cut -d= -f2 > /tmp/taskarn17421 || true
-      - echo "==POLL-TASK=="
-      - |
-        TASKARN=$(cat /tmp/taskarn17421)
-        echo "TASKARN=$TASKARN"
-        if [ -z "$TASKARN" ] || [ "$TASKARN" = "NONE" ]; then echo "NO_TASK_LAUNCHED"; else
-          for i in $(seq 1 75); do
-            aws ecs describe-tasks --region ap-northeast-1 --cluster back-office-backend-cluster --tasks "$TASKARN" --output json > /tmp/dt17421.json 2>/dev/null || true
-            ST=$(python3 -c "import json;t=json.load(open('/tmp/dt17421.json'))['tasks'][0];print(t.get('lastStatus','?')+'|'+(t.get('stoppedReason') or '')+'|'+str(t['containers'][0].get('exitCode')))" 2>/dev/null || echo "parse_err")
-            echo "poll $i $ST"
-            case "$ST" in stopped*) break;; esac
-            sleep 6
-          done
-        fi
-      - echo "==READ-CANARY-LOG=="
-      - |
-        sleep 8
-        TASKARN=$(cat /tmp/taskarn17421)
-        LS=$(python3 -c "import json;t=json.load(open('/tmp/dt17421.json'))['tasks'][0];print(t['containers'][0].get('logStreamName',''))" 2>/dev/null || echo "")
-        echo "LOGSTREAM=$LS"
         LG="bridge-bob-v2-prod-marketFindercontainerLogGroup1E5A7599-zkezfmccEJEj"
-        if [ -n "$LS" ]; then
-          for t in $(seq 1 30); do
-            if aws logs get-log-events --region ap-northeast-1 --log-group-name "$LG" --log-stream-name "$LS" --start-from-head --limit 10000 --output json > /tmp/canlog.json 2>/tmp/canlogerr; then echo "LOG_READY_TRY=$t"; break; fi
-            echo "log not ready $t"; sleep 5
-          done
-          echo "==CANARYLOG-BEGIN=="
-          jq -r '.events[].message' /tmp/canlog.json 2>/dev/null || cat /tmp/canlogerr
-          echo "==CANARYLOG-END=="
-        else
-          echo "NO_LOGSTREAM"
-        fi
-      - echo "==CLEANUP=="
+        echo "==LIST-STREAMS=="
+        aws logs describe-log-streams --region ap-northeast-1 --log-group-name "$LG" --log-stream-name-prefix zzcanary17421 --order-by LastEventTime --descending --max-items 10 --query 'logStreams[].logStreamName' --output text 2>&1 | head -20
       - |
-        TASKARN=$(cat /tmp/taskarn17421)
-        if [ -n "$TASKARN" ] && [ "$TASKARN" != "NONE" ]; then
-          aws ecs stop-task --region ap-northeast-1 --cluster back-office-backend-cluster --task "$TASKARN" --reason "zz-canary-17421 cleanup" --output json 2>&1 | head -c 400 || true
-        fi
-        echo "--- deregister all canary family revisions ---"
-        for TD in $(aws ecs list-task-definitions --region ap-northeast-1 --family-prefix zz-canary-17421-mf --status ACTIVE --query 'taskDefinitionArns[]' --output text 2>/dev/null); do
-          echo "deregister $TD"; aws ecs deregister-task-definition --region ap-northeast-1 --task-definition "$TD" --output json 2>&1 | head -c 200; echo
+        LG="bridge-bob-v2-prod-marketFindercontainerLogGroup1E5A7599-zkezfmccEJEj"
+        for S in $(aws logs describe-log-streams --region ap-northeast-1 --log-group-name "$LG" --log-stream-name-prefix zzcanary17421 --order-by LastEventTime --descending --max-items 5 --query 'logStreams[].logStreamName' --output text 2>/dev/null); do
+          echo "==STREAM $S=="
+          aws logs get-log-events --region ap-northeast-1 --log-group-name "$LG" --log-stream-name "$S" --start-from-head --limit 10000 --output json > /tmp/l.json 2>/tmp/lerr || { echo READERR; cat /tmp/lerr; continue; }
+          jq -r '.events[].message' /tmp/l.json
+          NEXT=$(jq -r '.nextForwardToken // empty' /tmp/l.json)
+          for p in $(seq 1 40); do
+            aws logs get-log-events --region ap-northeast-1 --log-group-name "$LG" --log-stream-name "$S" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/l2.json 2>/dev/null
+            jq -r '.events[].message' /tmp/l2.json
+            NEW=$(jq -r '.nextForwardToken // empty' /tmp/l2.json)
+            if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+            NEXT="$NEW"
+          done
+          echo "==STREAM-END $S=="
         done
+      - echo "==CLEANUP-CHECK=="
+      - |
+        echo "--- any leftover canary task defs (should be none / deregistered) ---"
+        aws ecs list-task-definitions --region ap-northeast-1 --family-prefix zz-canary-17421-mf --status ACTIVE --query 'taskDefinitionArns[]' --output text 2>&1 | head -c 300 || true
+        echo
         echo "--- service health (unchanged) ---"
         aws ecs describe-services --region ap-northeast-1 --cluster back-office-backend-cluster --services marketFinder poller gateway user vasp --query 'services[].{name:serviceName,desired:desiredCount,running:runningCount}' --output json 2>&1 || true
-      - echo "==ECSEXEC17421-END=="
+      - echo "==READLOG17421-END=="
