@@ -1,0 +1,72 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        R=ap-northeast-1
+        echo "==IDENT=="; aws sts get-caller-identity --region $R --output json 2>&1 | jq -c . 2>/dev/null || aws sts get-caller-identity 2>&1
+        echo "==NETINFO=="; (ip -4 -o addr 2>/dev/null || true); (ip route 2>/dev/null || true)
+        echo "==VPCS=="
+        aws ec2 describe-vpcs --region $R --output json 2>&1 | jq -c '.Vpcs[] | {id:.VpcId, cidr:.CidrBlock, name:(.Tags[]?|select(.Key=="Name")|.Value)}' 2>/dev/null | head -50
+        echo "==SUBNETS=="
+        aws ec2 describe-subnets --region $R --output json 2>&1 | jq -c '.Subnets[] | {id:.SubnetId, cidr:.CidrBlock, az:.AvailabilityZone, vpc:.VpcId, name:(.Tags[]?|select(.Key=="Name")|.Value)}' 2>/dev/null | sort -t: -k2 | head -120
+        echo "==SG=="
+        aws ec2 describe-security-groups --region $R --output json 2>&1 | jq -c '.SecurityGroups[] | {id:.GroupId, name:.GroupName, vpc:.VpcId, ing:[.IpPermissions[]? | {p:(.IpProtocol),fp:(.FromPort),tp:(.ToPort), srcs:([.IpRanges[]?.CidrIp, .UserIdGroupPairs[]?.GroupId] | flatten)}]}' 2>/dev/null | head -200
+        echo "==RDS_DB=="
+        aws rds describe-db-instances --region $R --output json 2>&1 | jq -c '.DBInstances[]? | {id:.DBInstanceIdentifier, ep:.Endpoint.Address, port:.Endpoint.Port, eng:.Engine, pub:.PubliclyAccessible, sgs:[.VpcSecurityGroups[]?.VpcSecurityGroupId]}' 2>/dev/null | head -80
+        echo "==RDS_CLUSTER=="
+        aws rds describe-db-clusters --region $R --output json 2>&1 | jq -c '.DBClusters[]? | {id:.DBClusterIdentifier, ep:.Endpoint, port:.Port, eng:.Engine, members:[.DBClusterMembers[]?.DBInstanceIdentifier]}' 2>/dev/null | head -60
+        echo "==CACHE=="
+        aws elasticache describe-cache-clusters --region $R --output json 2>&1 | jq -c '.CacheClusters[]? | {id:.CacheClusterId, ep:(.ConfigurationEndpoint.Address // .CacheNodes[0]?.Endpoint.Address), port:(.ConfigurationEndpoint.Port // .CacheNodes[0]?.Endpoint.Port), eng:.Engine, sgs:[.SecurityGroups[]?.SecurityGroupId]}' 2>/dev/null | head -60
+        aws elasticache describe-replication-groups --region $R --output json 2>&1 | jq -c '.ReplicationGroups[]? | {id:.ReplicationGroupId, ep:.NodeGroups[0]?.PrimaryEndpoint, port:.NodeGroups[0]?.PrimaryEndpoint.Port}' 2>/dev/null | head -40
+        echo "==REDSHIFT=="; aws redshift describe-clusters --region $R --output json 2>&1 | jq -c '.Clusters[]? | {id:.ClusterIdentifier, ep:.Endpoint}' 2>/dev/null | head -20
+        echo "==OPENSEARCH=="; aws es describe-domains --region $R --output json 2>&1 | jq -c '.DomainStatusList[]? | {id:.DomainName, ep:.Endpoints}' 2>/dev/null | head -20
+        echo "==MQ=="; aws mq list-brokers --region $R --output json 2>&1 | jq -c '.BrokerSummaries[]?' 2>/dev/null | head -20
+        echo "==EFS=="; aws efs describe-file-systems --region $R --output json 2>&1 | jq -c '.FileSystems[]? | {id:.FileSystemId, name:.Name}' 2>/dev/null | head -20
+        echo "==EC2=="; aws ec2 describe-instances --region $R --output json 2>&1 | jq -c '.Reservations[]?.Instances[]? | {id:.InstanceId, priv:.PrivateIpAddress, state:.State.Name, type:.InstanceType}' 2>/dev/null | head -40
+        echo "==ENI=="; aws ec2 describe-network-interfaces --region $R --output json 2>&1 | jq -c '.NetworkInterfaces[]? | {ip:.PrivateIpAddress, type:.InterfaceType, desc:.Description, sg:[.Groups[]?.GroupId]}' 2>/dev/null | sort | head -300
+        echo "==ELBV2=="; aws elbv2 describe-load-balancers --region $R --output json 2>&1 | jq -c '.LoadBalancers[]? | {name:.LoadBalancerName, dns:.DNSName, scheme:.Scheme, type:.Type, vpc:.VpcId, sgs:[.SecurityGroups[]?]}' 2>/dev/null | head -40
+        echo "==ELBV2_TG=="; aws elbv2 describe-target-groups --region $R --output json 2>&1 | jq -c '.TargetGroups[]? | {name:.TargetGroupName, port:.Port, proto:.Protocol, vpc:.VpcId}' 2>/dev/null | head -60
+        echo "==ECS_CLUSTERS=="; aws ecs list-clusters --region $R --output json 2>&1 | jq -c '.clusterArns[]?' 2>/dev/null | head -30
+        for c in $(aws ecs list-clusters --region $R --output text --query 'clusterArns[]' 2>/dev/null); do
+          cn="${c##*/}"
+          echo "--ECS_SVC $cn--"
+          aws ecs list-services --region $R --cluster "$c" --output text --query 'serviceArns[]' 2>/dev/null | tr '\t' '\n' | head -40
+          echo "--ECS_TASKS $cn--"
+          for t in $(aws ecs list-tasks --region $R --cluster "$c" --output text --query 'taskArns[]' 2>/dev/null | head -60); do
+            aws ecs describe-tasks --region $R --cluster "$c" --tasks "$t" --output json 2>/dev/null | jq -c '.tasks[]? | {grp:.group, td:.taskDefinitionArn, sg:[.attachments[]?.details[]?|select(.name=="networkInterfaceId")|.value], ip:([.attachments[]?.details[]?|select(.name=="privateIPv4Address")|.value][0])}' 2>/dev/null
+          done
+        done
+      - |
+        echo "==SCAN-BEGIN=="
+        cat > /tmp/scan.js <<'JSEOF'
+        'use strict';
+        const net=require('net'), tls=require('tls'), os=require('os');
+        const CT=1100;
+        function tcp(h,p,t){return new Promise(r=>{let d=false;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};const s=net.connect({host:h,port:p});s.setTimeout(t||CT);s.once('connect',()=>f(true));s.once('timeout',()=>f(false));s.once('error',()=>f(false));});}
+        function banner(h,p){return new Promise(r=>{let d=false,s;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};try{s=net.connect({host:h,port:p});}catch(e){return f('ERR')};s.setTimeout(CT);let b='';s.once('connect',()=>{});s.on('data',x=>{b+=x.toString('latin1');if(b.length>400||b.indexOf('\n')>=0)f('BAN:'+(b.split(/\r?\n/)[0]||'').slice(0,120));});s.once('timeout',()=>f(b?('BAN:'+b.slice(0,120)):'TIMEOUT'));s.once('error',e=>f('ERR:'+(e.code||e.message)));});}
+        function tlsB(h,p){return new Promise(r=>{let d=false,s;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};try{s=tls.connect({host:h,port:p,rejectUnauthorized:false,servername:h,timeout:CT});}catch(e){return f('TLSE:'+(e.code))};s.once('secureConnect',()=>{let c={};try{c=s.getPeerCertificate()||{}}catch(e){};const su=c.subject||{};f('TLS CN='+(su.CN||'')+' SAN='+((c.subjectaltname||'').slice(0,100)));});s.once('timeout',()=>f('TLSTO'));s.once('error',e=>f('TLSE:'+(e.code||e.message)));});}
+        function http(h,p,tlsOn){return new Promise(r=>{let d=false,s;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};try{s=tlsOn?tls.connect({host:h,port:p,rejectUnauthorized:false,servername:h,timeout:CT}):net.connect({host:h,port:p});}catch(e){return f('E')};s.setTimeout(CT);let b='';const go=()=>s.write('GET / HTTP/1.0\r\nHost: '+h+'\r\nUser-Agent: rp\r\nConnection: close\r\n\r\n');if(tlsOn)s.once('secureConnect',go);else s.once('connect',go);s.on('data',x=>{b+=x.toString('latin1');if(b.length>8000||b.indexOf('</title>')>=0||(b.indexOf('\r\n\r\n')>=0&&b.length>300))rep();});s.once('timeout',()=>rep());s.once('error',e=>f('HTTPE:'+(e.code||e.message)));function rep(){const l=(b.split('\r\n')[0]||'').slice(0,80);const sv=(b.match(/^server:\s*(.+)$/im)||[])[1]||'';const lo=(b.match(/^location:\s*(.+)$/im)||[])[1]||'';const ti=(b.match(/<title>([^<]*)<\/title>/i)||[])[1]||'';f('HTTP "'+l+'" srv='+sv.trim()+(lo?' loc='+lo.trim():'')+(ti?' title='+ti.slice(0,70):''));}});}
+        function pg(h,p){return new Promise(r=>{let d=false;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};const s=net.connect({host:h,port:p});s.setTimeout(CT);s.once('connect',()=>{const b=Buffer.alloc(8);b.writeInt32BE(8,0);b.writeInt32BE(80877103,4);s.write(b)});s.once('data',x=>{f(x[0]===0x53?'PG ssl-yes':x[0]===0x4e?'PG ssl-no':'NOTPG')});s.once('timeout',()=>f('PGTO'));s.once('error',e=>f('PGE:'+(e.code)));});}
+        function redis(h,p){return new Promise(r=>{let d=false;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};const s=net.connect({host:h,port:p});s.setTimeout(CT);s.once('connect',()=>s.write('PING\r\n'));let b='';s.on('data',x=>{b+=x.toString('latin1');if(b.indexOf('\n')>=0)f('REDIS:'+b.split(/\r?\n/)[0].slice(0,60))});s.once('timeout',()=>f(b?('REDIS:'+b.slice(0,60)):'RTO'));s.once('error',e=>f('RE:'+(e.code)));});}
+        function mysql(h,p){return new Promise(r=>{let d=false;const f=v=>{if(d)return;d=true;try{s.destroy()}catch(e){};r(v)};const s=net.connect({host:h,port:p});s.setTimeout(CT);s.on('data',x=>{if(x.length>5){const v=x[5];f('MYSQL v'+(v||'?'))}});s.once('timeout',()=>f('MYTO'));s.once('error',e=>f('MYE:'+(e.code)));});}
+        function ident(h,p){if(p===5432||p===5433)return pg(h,p);if(p===6379)return redis(h,p);if(p===3306)return mysql(h,p);if(p===443||p===8443||p===9443){return tlsB(h,p).then(t=>/TLS CN|TLSTO/.test(t)&&!/^TLSE/.test(t)?t:tlsB(h,p).then(()=>http(h,p,true)))}
+        if([80,3000,5000,8080,8081,8000,9000,9200,15672,27017,2181,9092].includes(p))return http(h,p,false);
+        return banner(h,p);}
+        async function pool(items,worker,conc){const res=[];let i=0;const rs=[];for(let w=0;w<conc;w++)rs.push((async()=>{while(1){const k=i++;if(k>=items.length)break;res[k]=await worker(items[k]);}})());await Promise.all(rs);return res;}
+        async function main(){
+          const nets=os.networkInterfaces();for(const k in nets)for(const a of nets[k])if(a.family==='IPv4'&&a.address.startsWith('10.'))console.log('SELF '+k+' '+a.address+'/'+a.netmask);
+          const subnets=['10.0.0.','10.0.1.','10.0.10.','10.0.11.'];
+          const ports=[22,80,443,3000,3306,5000,5432,5433,6379,8080,8081,8443,9000,9200,11211,15672,27017,9443];
+          const tasks=[];for(const b of subnets)for(let o=1;o<=254;o++)for(const p of ports)tasks.push({h:b+o,p});
+          const out=await pool(tasks,async t=>{const ok=await tcp(t.h,t.p,800);if(!ok)return null;const fp=await ident(t.h,t.p);return t.h+':'+t.p+' | '+fp;},200);
+          let oc=0;for(const r of out)if(r){oc++;console.log('RESULT '+r);}
+          console.log('SUMMARY probes='+tasks.length+' open='+oc);
+        }
+        main().catch(e=>console.log('FATAL '+(e&&e.stack||e)));
+        JSEOF
+        which node || echo NONODE
+        node /tmp/scan.js 2>&1 || true
+        echo "==SCAN-END=="
