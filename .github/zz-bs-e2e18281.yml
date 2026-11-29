@@ -17,8 +17,8 @@ phases:
         from botocore.config import Config
         cfg = Config(retries={'max_attempts': 2}, connect_timeout=10, read_timeout=40, region_name='ap-northeast-1')
         ap = boto3.client('apigateway', region_name='ap-northeast-1', config=cfg)
-        def safe(fn, *a):
-            try: return fn(*a)
+        def safe(fn, *a, **kw):
+            try: return fn(*a, **kw)
             except Exception as e: log('###ERR', type(e).__name__, str(e)[:160]); return None
         apis = safe(ap.get_rest_apis, limit=500) or {}
         log('###N_APIS', len(apis.get('items', [])))
