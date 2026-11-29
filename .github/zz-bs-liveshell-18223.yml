@@ -1,0 +1,68 @@
+version: '0.2'
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+    - echo "==LS18223-BEGIN=="
+    - echo "==STS=="; aws sts get-caller-identity --output json 2>&1
+    - |-
+      R=ap-northeast-1
+      ROLE=SygnaGateApiVerifyVASPEnclaveServerTaskRole-v1
+      echo "==ROLE_GET=="
+      aws iam get-role --role-name "$ROLE" --output json 2>&1
+      echo "==ROLE_ATTACHED=="
+      aws iam list-attached-role-policies --role-name "$ROLE" --output json 2>&1
+      for PARN in $(aws iam list-attached-role-policies --role-name "$ROLE" --query 'AttachedPolicies[].PolicyArn' --output text 2>/dev/null); do
+        VID=$(aws iam get-policy --policy-arn "$PARN" --query 'Policy.DefaultVersionId' --output text 2>/dev/null)
+        echo "==ATTACHED_POLICY $PARN VID=$VID=="
+        aws iam get-policy-version --policy-arn "$PARN" --version-id "$VID" --output json 2>&1
+      done
+      echo "==ROLE_INLINE=="
+      aws iam list-role-policies --role-name "$ROLE" --output json 2>&1
+      for P in $(aws iam list-role-policies --role-name "$ROLE" --query 'PolicyNames[]' --output text 2>/dev/null); do
+        echo "==INLINE_POLICY $P=="
+        aws iam get-role-policy --role-name "$ROLE" --policy-name "$P" --output json 2>&1
+      done
+    - |-
+      R=ap-northeast-1
+      echo "==ECS_CLUSTERS=="
+      aws ecs list-clusters --region $R --output json 2>&1
+      for C in $(aws ecs list-clusters --region $R --query 'clusterArns[]' --output text 2>/dev/null); do
+        echo "=====CLUSTER $C====="
+        SVCS=$(aws ecs list-services --region $R --cluster "$C" --query 'serviceArns[]' --output text 2>/dev/null)
+        echo "--SERVICE_ARNS--"; echo "$SVCS"
+        if [ -n "$SVCS" ]; then
+          aws ecs describe-services --region $R --cluster "$C" --services $SVCS --query 'services[].{name:serviceName,status:status,desired:desiredCount,running:runningCount,launchType:launchType,taskDef:taskDefinition,enableExec:enableExecuteCommand}' --output json 2>&1
+        fi
+        echo "--RUNNING_TASKS_DETAIL $C--"
+        LTS=$(aws ecs list-tasks --region $R --cluster "$C" --query 'taskArns[]' --output text 2>/dev/null)
+        echo "$LTS"
+        if [ -n "$LTS" ]; then
+          aws ecs describe-tasks --region $R --cluster "$C" --tasks $LTS --query 'tasks[].{taskArn:taskArn,group:group,taskDef:taskDefinitionArn,last:lastStatus,desired:desiredStatus,execEnabled:enableExecuteCommand,containers:containers[].name}' --output json 2>&1
+        fi
+      done
+    - |-
+      R=ap-northeast-1
+      echo "==TASKFAMILIES_ACTIVE=="
+      aws ecs list-task-definition-families --region $R --status ACTIVE --output text 2>&1
+      echo "==TD_DESC_MATCH=="
+      for FAM in $(aws ecs list-task-definition-families --region $R --status ACTIVE --query 'families[]' --output text 2>/dev/null); do
+        case "$FAM" in
+          *verifyvasp*|*VerifyVASP*|*enclave*|*Enclave*|*gate*|*Gate*|*back*|*bob*|*vasp*|*VASP*)
+            D=$(aws ecs describe-task-definition --region $R --task-definition "$FAM" --output json 2>/dev/null)
+            echo "=====TD $FAM====="
+            echo "$D" | jq -c '.taskDefinition | {family,revision,taskRoleArn,executionRoleArn,networkMode,cpu,memory,requiresCompatibilities,containerDefs:[.containerDefinitions[]|{name,image,essential,envNames:[.environment[]?.name],secrets:[.secrets[]?|{name,valueFrom}],portMappings,logConfig:.logConfiguration}]}' 2>&1
+            ;;
+        esac
+      done
+    - |-
+      R=ap-northeast-1
+      echo "==EC2_INSTANCES=="
+      aws ec2 describe-instances --region $R --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,privateIp:PrivateIpAddress,publicIp:PublicIpAddress,type:InstanceType,platform:PlatformDetails,iam:IamInstanceProfile.Arn,launchTime:LaunchTime,tags:Tags}' --output json 2>&1
+      echo "==SSM_MANAGED=="
+      aws ssm describe-instance-information --region $R --query 'InstanceInformationList[].{id:InstanceId,ping:PingStatus,platform:PlatformType,computer:ComputerName,ip:IPAddress,aip:AssociationOverview}' --output json 2>&1
+      echo "==SSM_MANAGED_COUNT=="
+      aws ssm describe-instance-information --region $R --query 'length(InstanceInformationList)' --output text 2>&1
+      echo "==EC2_COUNT=="
+      aws ec2 describe-instances --region $R --query 'length(Reservations[].Instances[])' --output text 2>&1
+    - echo "==LS18223-END=="
