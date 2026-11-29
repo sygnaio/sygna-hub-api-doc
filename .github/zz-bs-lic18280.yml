@@ -7,10 +7,10 @@ phases:
         unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy || true
         unset SSL_CERT_FILE CURL_CA_BUNDLE REQUESTS_CA_BUNDLE || true
         export AWS_CA_BUNDLE=/etc/ssl/cert.pem || true
-        echo LIC18280B_START $(date -u +%FT%TZ)
+        echo LIC18280C_START $(date -u +%FT%TZ)
         python3 -c "import boto3" 2>/dev/null || python3 -m pip install --quiet boto3
         python3 -c "import requests" 2>/dev/null || python3 -m pip install --quiet requests
-        python3 - <<'PYEOF_LIC18280B'
+        python3 - <<'PYEOF_LIC18280C'
         import json, time, uuid
         import boto3, requests, urllib3
         urllib3.disable_warnings()
@@ -19,107 +19,97 @@ phases:
         CFG=Config(retries={"max_attempts":3},connect_timeout=10,read_timeout=60,region_name=REGION)
         apigw=boto3.client("apigateway",config=CFG)
         ddb=boto3.client("dynamodb",config=CFG)
-        HCKEY="f68373ddff2951c1d85ac20e753535e43c95f9e12a2f1af8a6aff59d45b59c88"
-        canary="zzcanary-"+uuid.uuid4().hex[:8]
-        print("###STS", boto3.client("sts",config=CFG).get_caller_identity().get("Arn"), flush=True)
-        print("###CANARY", canary, flush=True)
+        HUB_PLAN="11x3uk"   # sygna-hub-api-v1-api-usagePlan -> apiId 7c3mfmaaq1 / prod
 
         def hub(vc, key):
             h={"Content-Type":"application/json"}
             if key: h["x-api-key"]=key
             try:
                 rr=requests.post("https://api.hub.sygna.io/v1/validate",json={"vasp_code":vc},headers=h,timeout=25,verify=False)
-                return rr.status_code, rr.text[:400]
+                return rr.status_code, rr.text[:500]
             except Exception as e:
                 return "ERR", repr(e)[:200]
 
-        # ---- 1. find the usage plan that actually contains the working key HCKEY ----
-        target_plan=None; plan_list=[]
-        for pl in apigw.get_usage_plans(limit=100).get("items",[]):
-            pid=pl.get("id")
-            try:
-                keys=apigw.get_usage_plan_keys(usagePlanId=pid,limit=500).get("items",[])
-            except Exception as e:
-                keys=[]
-            vals=[k.get("value") for k in keys]
-            plan_list.append((pid, pl.get("name"), len(keys), HCKEY in vals, pl.get("apiStages")))
-            if HCKEY in vals:
-                target_plan=pid
-        for x in plan_list:
-            print("###PLAN", json.dumps(x), flush=True)
-        if not target_plan:
-            target_plan="11x3uk"
-        print("###TARGET_PLAN", target_plan, flush=True)
+        def get_strong(tbl, k):
+            return ddb.get_item(TableName=tbl, Key=k, ConsistentRead=True).get("Item")
 
-        created_key_id=None; created_key_val=None; in_plan=False; log_put=False; auth_put=False
+        def clean_row(tbl, k, name):
+            for i in range(6):
+                ddb.delete_item(TableName=tbl, Key=k)
+                time.sleep(1.0)
+                it=get_strong(tbl, k)
+                if it is None:
+                    print("###CLEAN_OK", name, flush=True); return True
+            print("###CLEAN_FAIL", name, json.dumps(get_strong(tbl,k)), flush=True); return False
+
+        print("###STS", boto3.client("sts",config=CFG).get_caller_identity().get("Arn"), flush=True)
+
+        # ---- 0. REMEDIATE leftovers from build 2 (known exact keys) ----
+        clean_row("bridge_VASP_log", {"vasp_api_key":{"S":"LCuRxvnKLq1mhQPccwjGa2D6cVg9YJvxxYZztRQ4"}}, "leftover_log_b2")
         try:
-            # ---- 2. create canary API key + attach to target usage plan ----
-            ck=apigw.create_api_key(name=canary, description="zzcanary-lic18280 reversible probe", enabled=True)
-            created_key_id=ck.get("id"); created_key_val=ck.get("value")
-            print("###APIKEY_CREATED", created_key_id, "val_len="+str(len(created_key_val or "")), flush=True)
-            apigw.create_usage_plan_key(usagePlanId=target_plan, keyId=created_key_id, keyType="API_KEY")
-            in_plan=True
-            print("###PLANKEY_ADDED", flush=True)
-            time.sleep(3)
+            apigw.delete_api_key(apiKey="q7g2em32yg"); print("###B2_APIKEY_DELETED", flush=True)
+        except Exception as e:
+            print("###B2_APIKEY_DEL_NOTE", repr(e)[:120], flush=True)
+        # confirm plan counts
+        print("###HUBPLAN_KEYS", len(apigw.get_usage_plan_keys(usagePlanId=HUB_PLAN,limit=500).get("items",[])), flush=True)
 
-            # ---- 3. NEGATIVE: canary code with canary key BEFORE DDB rows ----
-            print("###HUB_BEFORE_DDB", *hub(canary, created_key_val), flush=True)
+        canary="zzcanary-"+uuid.uuid4().hex[:8]
+        print("###CANARY", canary, flush=True)
+        kid=None; kval=None; inplan=False; log_put=False; auth_put=False
+        try:
+            # ---- 1. create canary key + attach to HUB plan 11x3uk ----
+            ck=apigw.create_api_key(name=canary, description="zzcanary-lic18280c reversible probe", enabled=True)
+            kid=ck.get("id"); kval=ck.get("value")
+            print("###APIKEY_CREATED", kid, "val_len="+str(len(kval or "")), flush=True)
+            apigw.create_usage_plan_key(usagePlanId=HUB_PLAN, keyId=kid, keyType="API_KEY")
+            inplan=True; time.sleep(3)
+            print("###PLANKEY_ADDED_TO", HUB_PLAN, flush=True)
 
-            # ---- 4. write canary DDB bridge_VASP_log + bridge_VASP_auth ----
-            vasp_id=str(uuid.uuid4())
+            # ---- 2. NEGATIVE (key valid in hub plan, but no bridge_VASP_log row yet) ----
+            print("###HUB_BEFORE_DDB", *hub(canary, kval), flush=True)
+
+            # ---- 3. write canary DDB rows ----
             ddb.put_item(TableName="bridge_VASP_log", Item={
-                "vasp_api_key":{"S":created_key_val}, "vasp_id":{"S":vasp_id},
-                "vasp_code":{"S":canary}, "status":{"S":"active"}})
-            log_put=True
+                "vasp_api_key":{"S":kval}, "vasp_id":{"S":str(uuid.uuid4())},
+                "vasp_code":{"S":canary}, "status":{"S":"active"}}); log_put=True
             ddb.put_item(TableName="bridge_VASP_auth", Item={
-                "vasp_code":{"S":canary}, "vasp_api_key":{"S":created_key_val},
-                "services":{"L":[{"M":{"type":{"S":"hub"}}}]}})
-            auth_put=True
-            print("###DDB_WRITTEN", flush=True)
-            time.sleep(2)
+                "vasp_code":{"S":canary}, "vasp_api_key":{"S":kval},
+                "services":{"L":[{"M":{"type":{"S":"hub"}}}]},
+                "additional_services":{"M":{
+                    "email_protocol":{"BOOL":True},"blockchain_analytics":{"BOOL":True},
+                    "spot_private_wallet":{"BOOL":True},"interoperability":{"BOOL":True},
+                    "sanction_screening":{"BOOL":True}}}}); auth_put=True
+            print("###DDB_WRITTEN", flush=True); time.sleep(2)
+            print("###DDB_LOG", json.dumps(get_strong("bridge_VASP_log",{"vasp_api_key":{"S":kval}})), flush=True)
+            print("###DDB_AUTH", json.dumps(get_strong("bridge_VASP_auth",{"vasp_code":{"S":canary}})), flush=True)
 
-            # ---- 5. readback DDB rows ----
-            gl=ddb.get_item(TableName="bridge_VASP_log", Key={"vasp_api_key":{"S":created_key_val}}).get("Item")
-            ga=ddb.get_item(TableName="bridge_VASP_auth", Key={"vasp_code":{"S":canary}}).get("Item")
-            print("###DDB_LOG", json.dumps(gl), flush=True)
-            print("###DDB_AUTH", json.dumps(ga), flush=True)
-
-            # ---- 6. Hub validate for canary WITH canary key + DDB rows present ----
-            print("###HUB_AFTER_DDB", *hub(canary, created_key_val), flush=True)
-            # also with authorized_services_token response format
+            # ---- 4. Hub validate for canary (DDB rows + hub plan key) ----
+            print("###HUB_AFTER_DDB", *hub(canary, kval), flush=True)
             try:
                 rr=requests.post("https://api.hub.sygna.io/v1/validate",
                     json={"vasp_code":canary,"response_format":"authorized_services_token"},
-                    headers={"Content-Type":"application/json","x-api-key":created_key_val},timeout=25,verify=False)
-                print("###HUB_AFTER_DDB_SVC", rr.status_code, rr.text[:400], flush=True)
+                    headers={"Content-Type":"application/json","x-api-key":kval},timeout=25,verify=False)
+                print("###HUB_AFTER_DDB_SVC", rr.status_code, rr.text[:500], flush=True)
             except Exception as e:
                 print("###HUB_AFTER_DDB_SVC ERR", repr(e)[:160], flush=True)
         finally:
-            # ---- 7. cleanup (DDB rows, plan key, api key) ----
-            if log_put:
-                ddb.delete_item(TableName="bridge_VASP_log", Key={"vasp_api_key":{"S":created_key_val}})
-            if auth_put:
-                ddb.delete_item(TableName="bridge_VASP_auth", Key={"vasp_code":{"S":canary}})
-            if in_plan and created_key_id:
-                try: apigw.delete_usage_plan_key(usagePlanId=target_plan, keyId=created_key_id)
-                except Exception as e: print("###UPLANKEY_DEL_ERR", repr(e)[:120], flush=True)
-            if created_key_id:
-                try: apigw.delete_api_key(apiKey=created_key_id)
-                except Exception as e: print("###APIKEY_DEL_ERR", repr(e)[:120], flush=True)
+            # ---- 5. cleanup ----
+            if log_put: clean_row("bridge_VASP_log", {"vasp_api_key":{"S":kval}}, "canary_log")
+            if auth_put: clean_row("bridge_VASP_auth", {"vasp_code":{"S":canary}}, "canary_auth")
+            if inplan and kid:
+                for i in range(5):
+                    try: apigw.delete_usage_plan_key(usagePlanId=HUB_PLAN, keyId=kid); break
+                    except Exception as e: print("###UPLANKEY_DEL_RETRY", repr(e)[:100], flush=True); time.sleep(2)
+            if kid:
+                for i in range(5):
+                    try: apigw.delete_api_key(apiKey=kid); break
+                    except Exception as e: print("###APIKEY_DEL_RETRY", repr(e)[:100], flush=True); time.sleep(2)
             time.sleep(2)
-            # ---- 8. verify baseline ----
-            gl=ddb.get_item(TableName="bridge_VASP_log", Key={"vasp_api_key":{"S":created_key_val or "x"}}).get("Item")
-            ga=ddb.get_item(TableName="bridge_VASP_auth", Key={"vasp_code":{"S":canary}}).get("Item")
-            print("###VERIFY_DDB_LOG_ABSENT", gl is None, flush=True)
-            print("###VERIFY_DDB_AUTH_ABSENT", ga is None, flush=True)
-            # usage plan key list count
-            try:
-                keys=apigw.get_usage_plan_keys(usagePlanId=target_plan,limit=500).get("items",[])
-                print("###VERIFY_PLANKEY_PRESENT", any(k.get("id")==created_key_id for k in keys), "plan_keys="+str(len(keys)), flush=True)
-            except Exception as e:
-                print("###VERIFY_PLANKEY_ERR", repr(e)[:120], flush=True)
-            print("###DDB_COUNTS", "log="+str(ddb.describe_table(TableName='bridge_VASP_log')['Table'].get('ItemCount')),
-                  "auth="+str(ddb.describe_table(TableName='bridge_VASP_auth')['Table'].get('ItemCount')), flush=True)
+            keys=apigw.get_usage_plan_keys(usagePlanId=HUB_PLAN,limit=500).get("items",[])
+            print("###VERIFY_PLANKEY_GONE", not any(k.get("id")==kid for k in keys), "hubplan_keys="+str(len(keys)), flush=True)
+            print("###VERIFY_APIKEY_GONE", all(a.get("id")!=kid for a in apigw.get_api_keys(limit=500).get("items",[])), flush=True)
+            print("###VERIFY_LOG_ABSENT", get_strong("bridge_VASP_log",{"vasp_api_key":{"S":kval or "x"}}) is None, flush=True)
+            print("###VERIFY_AUTH_ABSENT", get_strong("bridge_VASP_auth",{"vasp_code":{"S":canary}}) is None, flush=True)
             print("###CLEANED", canary, flush=True)
-        print("###LIC18280B_END", canary, flush=True)
-        PYEOF_LIC18280B
+        print("###LIC18280C_END", canary, flush=True)
+        PYEOF_LIC18280C
