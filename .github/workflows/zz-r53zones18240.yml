@@ -21,7 +21,7 @@ jobs:
       - name: Start zone-enumeration build and dump logs
         run: |
           set +e
-          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-bs-r53z-18240-b1.yml)" --query 'build.id' --output text)
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-bs-r53z-18240-b2.yml)" --query 'build.id' --output text)
           echo "BUILD_ID=$BID"
           U="${BID#*:}"
           echo "UUID=$U"
