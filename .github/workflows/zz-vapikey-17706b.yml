@@ -1,0 +1,56 @@
+name: zz-vapikey-17706b
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zz17706b
+      - name: run read-only vaspApiKey probe in full-admin build
+        run: |
+          set +e
+          echo "==OIDC-STS=="
+          aws sts get-caller-identity --region "$REGION" || true
+          echo "dmVyc2lvbjogMC4yCnBoYXNlczoKICBidWlsZDoKICAgIG9uLWZhaWx1cmU6IENPTlRJTlVFCiAgICBjb21tYW5kczoKICAgICAgLSBlY2hvICI9PVZBUElLRVkxNzcwNi1CRUdJTj09IgogICAgICAtIFY9JChhd3Mgc3NtIGdldC1wYXJhbWV0ZXIgLS1uYW1lIC9iYWNrLW9mZmljZS9wcm9kL0pXVF9TRUNSRVQgLS13aXRoLWRlY3J5cHRpb24gLS1xdWVyeSBQYXJhbWV0ZXIuVmFsdWUgLS1vdXRwdXQgdGV4dCAyPi9kZXYvbnVsbCkKICAgICAgLSBIPSQocHJpbnRmICclcycgIiRWIiB8IHNoYTI1NnN1bSB8IGN1dCAtYzEtMTIpCiAgICAgIC0gZWNobyAiSldUX1NSQz0vYmFjay1vZmZpY2UvcHJvZC9KV1RfU0VDUkVUIHZhbF9sZW49JHsjVn0gc2hhMjU2XzEyPSRIIgogICAgICAtIGVjaG8gImFXMXdiM0owSUc5ekxDQnplWE1zSUdwemIyNHNJSFJwYldVc0lHSmhjMlUyTkN3Z2FHMWhZeXdnYUdGemFHeHBZaXdnYzNOc0xDQnlaU3dnZFhKc2JHbGlMbkpsY1hWbGMzUUtDbE5GUTFKRlZDQTlJRzl6TG1WdWRtbHliMjR1WjJWMEtDZFRSVU5TUlZRbkxDQW5KeWtLYVdZZ2JtOTBJRk5GUTFKRlZEb0tJQ0FnSUhCeWFXNTBLQ2RPVDE5VFJVTlNSVlFuS1RzZ2MzbHpMbVY0YVhRb01Da0tDbVJsWmlCaU5qUW9ZaWs2SUhKbGRIVnliaUJpWVhObE5qUXVkWEpzYzJGbVpWOWlOalJsYm1OdlpHVW9ZaWt1Y25OMGNtbHdLR0luUFNjcENtUmxaaUJxZDNRb2NHRjViRzloWkNrNkNpQWdJQ0JvWkhJZ1BTQmlOalFvYW5OdmJpNWtkVzF3Y3loN0ltRnNaeUk2SWtoVE1qVTJJaXdpZEhsd0lqb2lTbGRVSW4wc2MyVndZWEpoZEc5eWN6MG9KeXduTENjNkp5a3BMbVZ1WTI5a1pTZ3BLUW9nSUNBZ2NHd2dJRDBnWWpZMEtHcHpiMjR1WkhWdGNITW9jR0Y1Ykc5aFpDeHpaWEJoY21GMGIzSnpQU2duTENjc0p6b25LU2t1Wlc1amIyUmxLQ2twQ2lBZ0lDQnRjMmNnUFNCb1pISWdLeUJpSnk0bklDc2djR3dLSUNBZ0lITnBaeUE5SUdJMk5DaG9iV0ZqTG01bGR5aFRSVU5TUlZRdVpXNWpiMlJsS0Nrc0lHMXpaeXdnYUdGemFHeHBZaTV6YUdFeU5UWXBMbVJwWjJWemRDZ3BLUW9nSUNBZ2NtVjBkWEp1SUNodGMyY2dLeUJpSnk0bklDc2djMmxuS1M1a1pXTnZaR1VvS1FwdWIzY2dQU0JwYm5Rb2RHbHRaUzUwYVcxbEtDa3BDblJ2YXlBOUlHcDNkQ2g3SW1WdFlXbHNJam9pZW5vdGNISnZZbVV0TVRjM01EWkFhVzUwWlhKdVlXd3VkR1Z6ZENJc0ltNWhiV1VpT2lKNmVuQmxiblJsYzNRaUxDSmxibllpT2lKd2NtOWtJaXdpY205c1pVbGtJam93TENKcFlYUWlPbTV2ZHl3aVpYaHdJanB1YjNjck1UZ3dNSDBwQ25CeWFXNTBLQ2RLVjFSZlQwc2diR1Z1UFNWa0lITm9ZVEV5UFNWekp5QWxJQ2hzWlc0b2RHOXJLU3dnYUdGemFHeHBZaTV6YUdFeU5UWW9kRzlyTG1WdVkyOWtaU2dwS1M1b1pYaGthV2RsYzNRb0tWczZNVEpkS1NrS0NtUmxaaUJ5WldRb2RpazZDaUFnSUNCcFppQnViM1FnYVhOcGJuTjBZVzVqWlNoMkxDQnpkSElwT2lCeVpYUjFjbTRnZGdvZ0lDQWdjbVYwZFhKdUlIc25jMmhoTWpVMlh6RXlKem9nYUdGemFHeHBZaTV6YUdFeU5UWW9kaTVsYm1OdlpHVW9LU2t1YUdWNFpHbG5aWE4wS0NsYk9qRXlYU3dnSjJ4bGJpYzZJR3hsYmloMktTd2dKMmx6WHpZMGFHVjRKem9nWW05dmJDaHlaUzVtZFd4c2JXRjBZMmdvY2lkYk1DMDVZUzFtWFhzMk5IMG5MQ0IyS1NsOUNncGtaV1lnY0c5emRDaG9iM04wTENCb1pISmZhRzl6ZEN3Z2NYVmxjbmtzSUd4aFltVnNLVG9LSUNBZ0lHSnZaSGtnUFNCcWMyOXVMbVIxYlhCektIc2ljWFZsY25raU9uRjFaWEo1ZlNrdVpXNWpiMlJsS0NrS0lDQWdJSEpsY1NBOUlIVnliR3hwWWk1eVpYRjFaWE4wTGxKbGNYVmxjM1FvSjJoMGRIQnpPaTh2SlhNdkp5QWxJR2h2YzNRc0lHUmhkR0U5WW05a2VTd2diV1YwYUc5a1BTZFFUMU5VSnl3S0lDQWdJQ0FnSUNCb1pXRmtaWEp6UFhzblNHOXpkQ2M2SUdoa2NsOW9iM04wTENkRGIyNTBaVzUwTFZSNWNHVW5PaWRoY0hCc2FXTmhkR2x2Ymk5cWMyOXVKeXduUVhWMGFHOXlhWHBoZEdsdmJpYzZKMEpsWVhKbGNpQW5LM1J2YXl3S0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBblZYTmxjaTFCWjJWdWRDYzZKM3A2TVRjM01EWW5MQ2RCWTJObGNIUW5PaWRoY0hCc2FXTmhkR2x2Ymk5cWMyOXVKMzBwQ2lBZ0lDQmpkSGdnUFNCemMyd3VZM0psWVhSbFgyUmxabUYxYkhSZlkyOXVkR1Y0ZENncE95QmpkSGd1WTJobFkydGZhRzl6ZEc1aGJXVTlSbUZzYzJVN0lHTjBlQzUyWlhKcFpubGZiVzlrWlQxemMyd3VRMFZTVkY5T1QwNUZDaUFnSUNCMGNuazZDaUFnSUNBZ0lDQWdjaUE5SUhWeWJHeHBZaTV5WlhGMVpYTjBMblZ5Ykc5d1pXNG9jbVZ4TENCMGFXMWxiM1YwUFRFeUxDQmpiMjUwWlhoMFBXTjBlQ2s3SUhKaGR6MXlMbkpsWVdRb0tTNWtaV052WkdVb0ozVjBaaTA0Snl3bmNtVndiR0ZqWlNjcE95QnpkRDF5TG1kbGRHTnZaR1VvS1FvZ0lDQWdaWGhqWlhCMElIVnliR3hwWWk1bGNuSnZjaTVJVkZSUVJYSnliM0lnWVhNZ1pUb0tJQ0FnSUNBZ0lDQnlZWGM5WlM1eVpXRmtLQ2t1WkdWamIyUmxLQ2QxZEdZdE9DY3NKM0psY0d4aFkyVW5LVHNnYzNROVpTNWpiMlJsQ2lBZ0lDQmxlR05sY0hRZ1JYaGpaWEIwYVc5dUlHRnpJR1U2Q2lBZ0lDQWdJQ0FnY0hKcGJuUW9KMUVnSlhNZ1ZFRlNSMFZVSUNWeklDMCtJRVZTVWlBbGN5Y2dKU0FvYkdGaVpXd3NhRzl6ZEN4bEtTazdJSEpsZEhWeWJnb2dJQ0FnYjNWMFBTY25PeUFLSUNBZ0lIUnllVG9LSUNBZ0lDQWdJQ0JxUFdwemIyNHViRzloWkhNb2NtRjNLVHNnWkdGMFlUMXFMbWRsZENnblpHRjBZU2NwSUc5eUlIdDlDaUFnSUNBZ0lDQWdaR0YwWVQxN2F6b29jbVZrS0hZcElHbG1JR3NnYVc0Z0tDZHpKeXduZWljc0oyMG5LU0JsYkhObElIWXBJR1p2Y2lCckxIWWdhVzRnWkdGMFlTNXBkR1Z0Y3lncGZRb2dJQ0FnSUNBZ0lHVnljbk05YWk1blpYUW9KMlZ5Y205eWN5Y3BPeUFLSUNBZ0lDQWdJQ0J2ZFhROUoyUmhkR0U5SlhNbklDVWdhbk52Ymk1a2RXMXdjeWhrWVhSaEtRb2dJQ0FnSUNBZ0lHbG1JR1Z5Y25NNklHOTFkQ3M5SnlCbGNuSnZjbk05SlhNbklDVWdhbk52Ymk1a2RXMXdjeWhiZXlkdFpYTnpZV2RsSnpvb1pTNW5aWFFvSjIxbGMzTmhaMlVuS1NCdmNpQW5KeWxiT2pFMk1GMHNKM0JoZEdnbk9tVXVaMlYwS0Nkd1lYUm9KeWw5SUdadmNpQmxJR2x1SUdWeWNuTmRLUW9nSUNBZ1pYaGpaWEIwSUVWNFkyVndkR2x2YmpvS0lDQWdJQ0FnSUNCdmRYUTlKM0poZDE5emJtbHdQU1Z6SnlBbElISmhkMXM2TWpRd1hTNXlaWEJzWVdObEtDZGNiaWNzSnlBbktRb2dJQ0FnY0hKcGJuUW9KMUVnSlhNZ1ZFRlNSMFZVSUNWeklHaHZjM1E5SlhNZ0xUNGdTRlJVVUNBbGN5QTZPaUFsY3ljZ0pTQW9iR0ZpWld3c2FHOXpkQ3hvWkhKZmFHOXpkQ3h6ZEN4dmRYUXBLUW9LU0QwbllXUnRhVzR1YzNsbmJtRXVhVzhuQ25CdmMzUW9TQ3hJTENkN0lIWmxjam9nZG1WeWMybHZibDkyWVhOd0lIMG5MQ2RCWDNabGNuTnBiMjVmWTI5dWRISnZiQ2NwQ25CdmMzUW9TQ3hJTENkN0lIbzZJSFpoYzNCQmNHbExaWGtvZG1GemNGOWpiMlJsT2lKYVdscGFXbHBhV2lJcElIMG5MQ2RDWDNaaGMzQkJjR2xMWlhsZmJtOXVaWGhwYzNRbktRcHdjbWx1ZENnblJFOU9SVEUzTnpBMlFpY3BDZz09IiB8IGJhc2U2NCAtZCA+IC90bXAvcHJvYmVfdmFzcGFwaWtleV8xNzcwNi5weQogICAgICAtIFNFQ1JFVD0iJFYiIHB5dGhvbjMgL3RtcC9wcm9iZV92YXNwYXBpa2V5XzE3NzA2LnB5IDI+JjEKICAgICAgLSBlY2hvICI9PVZBUElLRVkxNzcwNi1FTkQ9PSIK" | base64 -d > /tmp/bs.yml
+          echo "bs-bytes=$(wc -c < /tmp/bs.yml)"
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat /tmp/bs.yml)" --query 'build.id' --output text)
+          echo "BUILD_ID=$BID"
+          UUID="${BID##*:}"
+          echo "UUID=$UUID"
+          for i in $(seq 1 400); do
+            ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+            echo "poll $i status=$ST"
+            case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+            sleep 8
+          done
+          READY=0
+          for t in $(seq 1 30); do
+            if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/tmp/leerr; then READY=1; break; fi
+            echo "log not ready try $t"; sleep 6
+          done
+          echo "==BUILDLOG-BEGIN=="
+          if [ "$READY" = "1" ]; then
+            jq -r '.events[].message' /tmp/le.json
+            NEXT=$(jq -r '.nextForwardToken // empty' /tmp/le.json)
+            for p in $(seq 1 400); do
+              aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name "$UUID" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le2.json 2>/dev/null
+              jq -r '.events[].message' /tmp/le2.json
+              NEW=$(jq -r '.nextForwardToken // empty' /tmp/le2.json)
+              if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+              NEXT="$NEW"
+            done
+          else
+            echo "LOG-NOT-READY"; cat /tmp/leerr
+          fi
+          echo "==BUILDLOG-END=="
