@@ -11,7 +11,7 @@ jobs:
       REGION: ap-northeast-1
       PROJECT: sygna-bridge-pipeline
       BUCKET: sygna-backup-temp-prod
-      RUNID: rb18334a1
+      RUNID: rb18334b2
     steps:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
