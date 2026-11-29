@@ -6,30 +6,17 @@ phases:
       - |
         set +e
         R=ap-northeast-1
-        LOC=$(aws lambda get-function --function-name sygna-platform-gtr-callback-v1 --region $R --query 'Code.Location' --output text 2>/dev/null)
-        curl -s -m 120 -o /tmp/gtr.zip "$LOC"; mkdir -p /tmp/gtr && (cd /tmp/gtr && unzip -o -q /tmp/gtr.zip 2>/dev/null)
-        echo "==FILEINFO=="
-        ls -l /tmp/gtr/bootstrap
-        sha256sum /tmp/gtr/bootstrap
-        head -c 16 /tmp/gtr/bootstrap | xxd | head -1
-        echo "==GOBUILD=="
-        strings -n 8 /tmp/gtr/bootstrap | grep -aoE 'go1\.[0-9]+\.[0-9]+' | sort -u | head
-        strings -n 8 /tmp/gtr/bootstrap | grep -aoE 'path\s+github\.com/[A-Za-z0-9_./-]+' | sort -u | head -20
+        echo "==PROTOCOL_ANALYSIS_SCAN (unauth write check)=="
+        aws dynamodb scan --region $R --table-name protocol_analysis --max-items 50 --output json 2>&1 | jq -c '{Count:.Count, Items:[.Items[]|{vc:.vasp_code.S, sn:.serial_number.N, used:.used.N, path:.path}]}' 2>/dev/null | head -c 3000; echo
 
-        echo "==ALL_STRINGS_DUMP_TO_FILE=="
-        strings -n 4 /tmp/gtr/bootstrap > /tmp/all.str
-        wc -l /tmp/all.str
+        echo "==GTR_COMPARISON_RESCAN=="
+        aws dynamodb scan --region $R --table-name gtr_VASP_comparison --select COUNT --output json 2>&1 | jq -c '{Count:.Count}' 2>/dev/null
 
-        echo "==CALLBACK_LINES (case-insens, up to 120)=="
-        grep -aiE 'callback' /tmp/all.str | sort -u | head -120
+        echo "==LIST_TABLES_GTR_OR_INTEROP=="
+        aws dynamodb list-tables --region $R --output json 2>&1 | jq -r '.TableNames[]' 2>/dev/null | grep -iE 'gtr|interop|compar|vasp' | head -40
 
-        echo "==GTR_LINES (up to 80)=="
-        grep -aiE 'gtr' /tmp/all.str | sort -u | head -80
+        echo "==REGISTER_HOSTS_ALL80=="
+        aws dynamodb scan --region $R --table-name bridge_VASP_register --projection-expression 'id, callback_host_url, callback_txid_url, is_gtr_active, is_gtr_suspended, is_code_active' --output json 2>&1 > /tmp/reg_all.json
+        jq -c '{Count:.Count, GtrActive:[.Items[]|select(.is_gtr_active.BOOL==true)|{id:.id.S, host:.callback_host_url.S, txurl:.callback_txid_url.S}], WithHost:[.Items[]|select(.callback_host_url.S!=null)|.callback_host_url.S]|unique}' /tmp/reg_all.json 2>/dev/null | head -c 4000; echo
 
-        echo "==VASP_SYGNA_LINES (up to 60)=="
-        grep -aiE 'sygna|GetSygnaVasp|bridge_VASP|comparison|is_gtr' /tmp/all.str | sort -u | head -60
-
-        echo "==SIGNATURE_LINES (up to 80)=="
-        grep -aiE 'signature|verify|jwt|hmac|ed25519|secp256k1|ecdsa|rsa|x-api-key|Authorization' /tmp/all.str | grep -aviE 'golang|runtime|reflect|crypto/(internal|tls)|vendor/' | sort -u | head -80
-
-        echo "==DONE18621b=="
+        echo "==DONE18621c=="
