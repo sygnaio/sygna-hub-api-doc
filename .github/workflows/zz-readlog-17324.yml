@@ -1,0 +1,56 @@
+name: zz-readlog-17324
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      GROUP: /aws/codebuild/sygna-bridge-pipeline
+      STREAM: 63e00fe5-e15d-4fd5-ac51-1522cdf52d06
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Configure AWS credentials OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzread17324b
+      - name: Canary PutImage explicit proof
+        run: |
+          set +e
+          echo "==CANARY-BEGIN=="
+          python3 -m pip install --quiet boto3 || true
+          python3 .github/zz-canary-17324.py
+          echo "==CANARY-END=="
+      - name: Read build log 63e00fe5 via UUID stream
+        run: |
+          set +e
+          echo "==READLOG-BEGIN stream=$STREAM=="
+          aws logs get-log-events --region "$REGION" --log-group-name "$GROUP" --log-stream-name "$STREAM" --start-from-head --limit 1 --output json >/tmp/probe.json 2>/tmp/probeerr
+          if [ -s /tmp/probeerr ]; then
+            echo "UUID-STREAM-ERR:"; cat /tmp/probeerr
+            echo "==DESCRIBE-STREAMS=="
+            aws logs describe-log-streams --region "$REGION" --log-group-name "$GROUP" --order-by LastEventTime --descending --max-items 8 --output json
+          else
+            NEXT=""
+            for p in $(seq 1 150); do
+              if [ -z "$NEXT" ]; then
+                aws logs get-log-events --region "$REGION" --log-group-name "$GROUP" --log-stream-name "$STREAM" --start-from-head --limit 10000 --output json >/tmp/le.json 2>/tmp/leerr
+              else
+                aws logs get-log-events --region "$REGION" --log-group-name "$GROUP" --log-stream-name "$STREAM" --start-from-head --limit 10000 --next-token "$NEXT" --output json >/tmp/le.json 2>/tmp/leerr
+              fi
+              if [ $? -ne 0 ]; then echo GLE-ERR; cat /tmp/leerr; break; fi
+              jq -r '.events[].message' /tmp/le.json
+              NEW=$(jq -r '.nextForwardToken // empty' /tmp/le.json)
+              if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+              NEXT="$NEW"
+            done
+          fi
+          echo "==READLOG-END=="
