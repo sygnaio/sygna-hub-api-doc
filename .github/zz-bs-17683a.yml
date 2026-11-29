@@ -1,0 +1,102 @@
+version: 0.2
+phases:
+  build:
+    commands:
+      - set +e
+      - echo "==IDENTITY=="; aws sts get-caller-identity --region ap-northeast-1
+      - |
+        echo "==RESTAPIS=="
+        aws apigateway get-rest-apis --region ap-northeast-1 --output json > /tmp/apis.json
+        jq -r '.items[] | [.id,.name,.endpointConfiguration.types[0]] | @tsv' /tmp/apis.json
+      - |
+        echo "==ALL_AUTHORIZERS_BEGIN=="
+        for ID in $(jq -r '.items[].id' /tmp/apis.json); do
+          echo "###API $ID"
+          aws apigateway get-authorizers --rest-api-id "$ID" --output json 2>/dev/null | jq -c '.items[]?' 2>/dev/null
+        done
+        echo "==ALL_AUTHORIZERS_END=="
+      - |
+        API=z8vt1holyl
+        echo "==API_DETAIL=="
+        aws apigateway get-rest-api --rest-api-id $API --output json | jq -c '{id,name,description,endpointConfiguration,apiKeySourceType,minimumCompressionSize,policy,createdDate}'
+        echo "==STAGES=="
+        aws apigateway get-stages --rest-api-id $API --output json | jq -c '.item[] | {stageName,deploymentId,variables,cacheClusterEnabled,cacheClusterSize}'
+        echo "==DEPLOYMENTS=="
+        aws apigateway get-deployments --rest-api-id $API --output json | jq -c '.items[] | {id,createdDate,description}'
+        echo "==AUTHORIZERS_FULL=="
+        aws apigateway get-authorizers --rest-api-id $API --output json
+        echo "==AUTHZ_7vb2g7=="
+        aws apigateway get-authorizer --rest-api-id $API --authorizer-id 7vb2g7 --output json
+      - |
+        API=z8vt1holyl
+        echo "==RESOURCES=="
+        aws apigateway get-resources --rest-api-id $API --output json > /tmp/res.json
+        jq -r '.items[] | [.id,.path,.parentId] | @tsv' /tmp/res.json
+        echo "==METHODS_BEGIN=="
+        for RID in $(jq -r '.items[].id' /tmp/res.json); do
+          P=$(jq -r --arg r "$RID" '.items[]|select(.id==$r)|.path' /tmp/res.json)
+          for M in $(aws apigateway get-resource --rest-api-id $API --resource-id $RID --query 'resourceMethods' --output json 2>/dev/null | jq -r 'keys[]?' 2>/dev/null); do
+            echo "--METHOD $M $P"
+            aws apigateway get-method --rest-api-id $API --resource-id $RID --http-method $M --output json 2>/dev/null | jq -c --arg p "$P" --arg m "$M" '{path:$p,method:$m,authorizationType,authorizerId,apiKeyRequired,requestParameters,requestValidatorId,methodResponses:(.methodResponses|keys),integration:{type:.methodIntegration.type,httpMethod:.methodIntegration.httpMethod,uri:.methodIntegration.uri,connectionType:.methodIntegration.connectionType,requestParameters:.methodIntegration.requestParameters}}'
+          done
+        done
+        echo "==METHODS_END=="
+        echo "==MODELS=="
+        aws apigateway get-models --rest-api-id $API --output json 2>/dev/null | jq -c '.items[]? | {id,name,contentType}' 2>/dev/null
+        echo "==REQUEST_VALIDATORS=="
+        aws apigateway get-request-validators --rest-api-id $API --output json 2>/dev/null | jq -c '.items[]?' 2>/dev/null
+        echo "==DOMAINS=="
+        aws apigateway get-domain-names --output json 2>/dev/null | jq -c '.items[]? | {domainName,regionalDomainName,endpointConfiguration}' 2>/dev/null
+        echo "==BASEPATHMAP=="
+        for D in $(aws apigateway get-domain-names --query 'items[].domainName' --output text 2>/dev/null); do
+          echo "--BPM $D"; aws apigateway get-base-path-mappings --domain-name "$D" --query 'items[].[basePath,restApiId,stage]' --output text 2>/dev/null
+        done
+      - |
+        echo "==USAGEPLANS=="
+        aws apigateway get-usage-plans --region ap-northeast-1 --output json 2>/dev/null | jq -c '.items[] | {id,name,apiStages,quota,throttle}' 2>/dev/null
+        echo "==APIKEYS_FOR_THIS_API=="
+        for UP in $(aws apigateway get-usage-plans --query 'items[].id' --output text 2>/dev/null); do
+          echo "--UP $UP"
+          aws apigateway get-usage-plan --usage-plan-id $UP --output json 2>/dev/null | jq -c '{id,name,apiStages}' 2>/dev/null
+        done
+      - |
+        API=z8vt1holyl
+        echo "==AUTHZ_LAMBDA_BEGIN=="
+        URI=$(aws apigateway get-authorizer --rest-api-id $API --authorizer-id 7vb2g7 --query 'authorizerUri' --output text 2>/dev/null)
+        echo "URI=$URI"
+        FN=$(echo "$URI" | sed -E 's#.*:function:([^:/]+).*#\1#')
+        echo "FN=$FN"
+        echo "==FN_CONFIG=="
+        aws lambda get-function-configuration --function-name "$FN" --output json 2>/dev/null
+        echo "==FN_CODE_LOC=="
+        aws lambda get-function --function-name "$FN" --query 'Code.Location' --output text 2>/dev/null
+        echo "==FN_TAGS=="
+        aws lambda list-tags --resource "$(aws lambda get-function-configuration --function-name "$FN" --query 'FunctionArn' --output text 2>/dev/null)" --output json 2>/dev/null
+        echo "==FN_POLICY=="
+        aws lambda get-policy --function-name "$FN" --output json 2>/dev/null
+        echo "==FN_ROLE=="
+        ROLEARN=$(aws lambda get-function-configuration --function-name "$FN" --query 'Role' --output text 2>/dev/null)
+        ROLENAME=$(echo "$ROLEARN" | sed -E 's#.*role/##')
+        echo "ROLE=$ROLENAME"
+        aws iam get-role --role-name "$ROLENAME" --output json 2>/dev/null | jq -c '{RoleName:.Role.RoleName,Arn:.Role.Arn,AssumeRolePolicyDocument:.Role.AssumeRolePolicyDocument,AttachedPolicies:.Role.AttachedManagedPolicies}'
+        echo "==ROLE_INLINE=="
+        for P in $(aws iam list-role-policies --role-name "$ROLENAME" --query 'PolicyNames[]' --output text 2>/dev/null); do
+          echo "--POLICY $P"
+          aws iam get-role-policy --role-name "$ROLENAME" --policy-name "$P" --query 'PolicyDocument' --output json 2>/dev/null
+        done
+        echo "==ROLE_ATTACHED=="
+        for A in $(aws iam list-attached-role-policies --role-name "$ROLENAME" --query 'AttachedPolicies[].PolicyArn' --output text 2>/dev/null); do
+          echo "--ATTACHED $A"
+          aws iam get-policy-version --policy-arn "$A" --version-id "$(aws iam get-policy --policy-arn "$A" --query 'Policy.DefaultVersionId' --output text 2>/dev/null)" --query 'PolicyVersion.Document' --output json 2>/dev/null
+        done
+        echo "==AUTHZ_LAMBDA_END=="
+      - |
+        echo "==INTEGRATION_LAMBDAS=="
+        API=z8vt1holyl
+        for RID in $(jq -r '.items[].id' /tmp/res.json); do
+          for M in $(aws apigateway get-resource --rest-api-id $API --resource-id $RID --query 'resourceMethods' --output json 2>/dev/null | jq -r 'keys[]?' 2>/dev/null); do
+            U=$(aws apigateway get-integration --rest-api-id $API --resource-id $RID --http-method $M --query 'uri' --output text 2>/dev/null)
+            echo "INT $M $RID $U"
+          done
+        done
+      - echo "==DONE-17683a=="
