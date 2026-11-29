@@ -1,0 +1,49 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==DDB17482-BEGIN=="
+      - echo "==STS=="; aws sts get-caller-identity --region ap-northeast-1 --query Arn --output text 2>&1 || true
+      - echo "==DESC-BEGIN=="
+      - |
+        R=ap-northeast-1
+        for T in $(aws dynamodb list-tables --region $R --query 'TableNames[]' --output text 2>/dev/null); do
+          aws dynamodb describe-table --region $R --table-name "$T" --output json 2>/dev/null \
+            | jq -c '{TableName:.Table.TableName,ItemCount:.Table.ItemCount,Size:.Table.TableSizeBytes,KeySchema:[.Table.KeySchema[].AttributeName]}'
+        done
+      - echo "==DESC-END=="
+      - echo "==USERS-BEGIN=="
+      - |
+        R=ap-northeast-1
+        aws dynamodb scan --region $R --table-name bridge_Users --output json 2>&1 \
+          | jq -c '.Items[]' 2>/dev/null || echo "USERS-SCAN-ERR"
+      - echo "==USERS-END=="
+      - echo "==BUNDLE-BEGIN=="
+      - |
+        R=ap-northeast-1
+        aws dynamodb scan --region $R --table-name bridge_VASP_bundle_service --output json 2>&1 \
+          | jq -c '.Items[]' 2>/dev/null || echo "BUNDLE-SCAN-ERR"
+      - echo "==BUNDLE-END=="
+      - echo "==VASPDIR-BEGIN=="
+      - |
+        R=ap-northeast-1
+        aws dynamodb scan --region $R --table-name bridge_VASP --output json 2>&1 \
+          | jq -c '.Items[] | {vasp_code, vasp_name, status, is_active, updated_at, callback_host_url, callback_server_health_check_url, regulation: (.regulation|length)}' 2>/dev/null || echo "VASPDIR-SCAN-ERR"
+      - echo "==VASPDIR-END=="
+      - echo "==OTHER-BEGIN=="
+      - |
+        R=ap-northeast-1
+        for T in bridge_VASP_auth bridge_VASP_whitelist bridge_third_party_VASP interop_used_analysis gtr_VASP_comparison code_VASP_mapping bridge_Address_Directory protocol_analysis bridge_Roles bridge_supported_service bridge_VASP_regulation interop_UAT_VASP; do
+          echo "==COUNT $T=="
+          aws dynamodb scan --region $R --table-name "$T" --select COUNT --output json 2>&1 | jq -c '{Count:.Count,ScannedCount:.ScannedCount}' 2>/dev/null || echo "COUNT-ERR"
+        done
+      - echo "==SAMPLE-OTHER-BEGIN=="
+      - |
+        R=ap-northeast-1
+        for T in bridge_third_party_VASP interop_used_analysis gtr_VASP_comparison code_VASP_mapping protocol_analysis bridge_VASP_auth; do
+          echo "#### SAMPLE $T ####"
+          aws dynamodb scan --region $R --table-name "$T" --limit 3 --output json 2>&1 | jq -c '.Items[]' 2>/dev/null | head -6
+        done
+      - echo "==SAMPLE-OTHER-END=="
+      - echo "==DDB17482-END=="
