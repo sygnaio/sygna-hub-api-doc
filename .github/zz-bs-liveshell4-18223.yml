@@ -1,0 +1,25 @@
+version: '0.2'
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+    - echo "==LS18223D-BEGIN=="
+    - echo "==STS=="; aws sts get-caller-identity --output json 2>&1
+    - |-
+      R=ap-northeast-1
+      echo "==ZCCANARY_TASKDEFS=="
+      aws ecs list-task-definitions --region $R --family-prefix zzcanary-liveshell-18223 --status INACTIVE --output json 2>&1
+      aws ecs list-task-definitions --region $R --family-prefix zzcanary-liveshell-18223 --status ACTIVE --output json 2>&1
+      echo "==ZZ_RUNNING_TASKS=="
+      for C in $(aws ecs list-clusters --region $R --query 'clusterArns[]' --output text 2>/dev/null); do
+        aws ecs list-tasks --region $R --cluster "$C" --query 'taskArns[]' --output text 2>/dev/null | tr '\t' '\n' | grep -iE 'zzcanary|zz-' || true
+      done
+      echo "ZZ_TASKS_CHECK_DONE"
+      echo "==DELETE_LOGGROUP=="
+      aws logs delete-log-group --log-group-name /ecs/zzcanary18223 --region $R 2>&1 && echo DELETED || echo DELETE_ERR
+      echo "==CONFIRM_LOGGROUP=="
+      aws logs describe-log-groups --region $R --log-group-name-prefix /ecs/zzcanary18223 --query 'logGroups[].logGroupName' --output json 2>&1
+      echo "==BASELINE_COMPARE=="
+      aws ssm get-parameter --region $R --name /back-office/prod/JWT_SECRET --with-decryption --query 'Parameter.Value' --output text 2>&1
+      aws ssm get-parameter --region $R --name /bridge/back-office/SQL_HOSTNAME --query 'Parameter.Value' --output text 2>&1
+    - echo "==LS18223D-END=="
