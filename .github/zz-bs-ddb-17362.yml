@@ -1,0 +1,25 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==DDB17362-BEGIN=="
+      - echo "==STS=="; aws sts get-caller-identity --region ap-northeast-1 --query Arn --output text 2>&1 || true
+      - echo "==LISTTABLES=="
+      - aws dynamodb list-tables --region ap-northeast-1 --output json 2>&1 || true
+      - |
+        R=ap-northeast-1
+        for T in $(aws dynamodb list-tables --region $R --query 'TableNames[]' --output text 2>/dev/null); do
+          echo "==DESC $T=="
+          aws dynamodb describe-table --region $R --table-name "$T" --query 'Table.{ItemCount:ItemCount,Size:TableSizeBytes,KS:KeySchema,HK:.AttributeDefinitions}' --output json 2>&1 || true
+        done
+      - echo "==SAMPLES-BEGIN=="
+      - |
+        R=ap-northeast-1
+        for T in $(aws dynamodb list-tables --region $R --query 'TableNames[?starts_with(@,`bridge_`) || @==`interop_used_analysis`]' --output text 2>/dev/null); do
+          echo "#### SAMPLE $T ####"
+          aws dynamodb scan --region $R --table-name "$T" --limit 3 --output json 2>&1 | head -c 2500
+          echo
+        done
+      - echo "==SAMPLES-END=="
+      - echo "==DDB17362-END=="
