@@ -1,0 +1,30 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==READLOG-C-BEGIN=="
+      - |
+        LG="bridge-bob-v2-prod-marketFindercontainerLogGroup1E5A7599-zkezfmccEJEj"
+        TASKARN="arn:aws:ecs:ap-northeast-1:976151244772:task/back-office-backend-cluster/3e130205d5c7496f9eb542261faa1be5"
+        echo "==describe-task=="
+        aws ecs describe-tasks --region ap-northeast-1 --cluster back-office-backend-cluster --tasks "$TASKARN" --output json > /tmp/dt.json 2>&1 || true
+        python3 -c "import json;t=json.load(open('/tmp/dt.json'))['tasks'][0]; print('lastStatus',t.get('lastStatus')); print('stopReason',t.get('stoppedReason')); print('logStreamName',t['containers'][0].get('logStreamName')); print('logGroup',t['containers'][0].get('logConfiguration',{}).get('options',{}).get('awslogs-group')); print('exit',t['containers'][0].get('exitCode'))" 2>&1 || true
+        echo "==list-streams=="
+        aws logs describe-log-streams --region ap-northeast-1 --log-group-name "$LG" --log-stream-name-prefix zzcanary17599 --output json 2>&1 | head -c 3000
+        echo
+        LS=$(aws logs describe-log-streams --region ap-northeast-1 --log-group-name "$LG" --log-stream-name-prefix zzcanary17599 --query 'logStreams[0].logStreamName' --output text 2>/dev/null)
+        echo "LS=$LS"
+        if [ -n "$LS" ] && [ "$LS" != "None" ]; then
+          aws logs get-log-events --region ap-northeast-1 --log-group-name "$LG" --log-stream-name "$LS" --start-from-head --limit 10000 --output json > /tmp/ev.json 2>/tmp/everr || cat /tmp/everr
+          python3 - <<'PY'
+          import json
+          try: d=json.load(open('/tmp/ev.json'))
+          except Exception as e: print('parse',e); raise SystemExit
+          for e in d.get('events',[]): print(e['message'])
+          print('nextForwardToken',d.get('nextForwardToken'),'n_events',len(d.get('events',[])))
+          PY
+        else
+          echo "NO_STREAM_FOUND"
+        fi
+      - echo "==READLOG-C-END=="
