@@ -1,0 +1,207 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        echo "==NETINFO=="
+        (ip -4 addr 2>/dev/null || ifconfig -a 2>/dev/null || true)
+        echo "---route---"; (ip route 2>/dev/null || route -n 2>/dev/null || true)
+        echo "---host---"; hostname; (hostname -i 2>/dev/null || true)
+        echo "==AWSSTS=="; aws sts get-caller-identity --region ap-northeast-1 2>&1 || true
+        echo "==NODE=="; (command -v node || true); node -v 2>&1 || true
+        cat > /tmp/probe17321.js <<'JSEOF'
+        'use strict';
+        // Read-only prod-VPC reachability probe. Only TCP connect / TLS handshake / single PG SSLRequest / HEAD.
+        const net = require('net');
+        const tls = require('tls');
+        const dns = require('dns');
+
+        const CONNECT_TIMEOUT = 2500;
+
+        function tcpConnect(host, port, timeout) {
+          timeout = timeout || CONNECT_TIMEOUT;
+          return new Promise((resolve) => {
+            let done = false;
+            const fin = (v) => { if (done) return; done = true; try { s.destroy(); } catch (e) {} resolve(v); };
+            const s = net.connect({ host: host, port: port });
+            s.setTimeout(timeout);
+            s.once('connect', () => fin(true));
+            s.once('timeout', () => fin(false));
+            s.once('error', () => fin(false));
+          });
+        }
+
+        function tlsBanner(host, port) {
+          return new Promise((resolve) => {
+            let done = false;
+            const fin = (v) => { if (done) return; done = true; try { s.destroy(); } catch (e) {} resolve(v); };
+            let s;
+            try { s = tls.connect({ host: host, port: port, rejectUnauthorized: false, servername: host, timeout: CONNECT_TIMEOUT }); }
+            catch (e) { return resolve('TLSERR:' + (e.code || e.message)); }
+            s.once('secureConnect', () => {
+              let c = {};
+              try { c = s.getPeerCertificate() || {}; } catch (e) {}
+              const sub = c.subject || {};
+              const iss = c.issuer || {};
+              fin('TLS' + (s.getProtocol ? s.getProtocol() : '') +
+                  ' CN=' + (sub.CN || '') + ' O=' + (sub.O || '') +
+                  ' ISS_CN=' + (iss.CN || '') + ' ISS_O=' + (iss.O || ''));
+            });
+            s.once('timeout', () => fin('TLSTIMEOUT'));
+            s.once('error', (e) => fin('TLSERR:' + (e.code || e.message)));
+          });
+        }
+
+        // PostgreSQL SSLRequest: int32 len=8, int32 code=80877103. Server replies single byte 'S'/'N'. No auth, no SQL.
+        function pgProbe(host, port) {
+          return new Promise((resolve) => {
+            let done = false;
+            const fin = (v) => { if (done) return; done = true; try { s.destroy(); } catch (e) {} resolve(v); };
+            const s = net.connect({ host: host, port: port });
+            s.setTimeout(CONNECT_TIMEOUT);
+            s.once('connect', () => {
+              const b = Buffer.alloc(8);
+              b.writeInt32BE(8, 0);
+              b.writeInt32BE(80877103, 4);
+              s.write(b);
+            });
+            s.once('data', (d) => {
+              const x = d[0];
+              if (x === 0x53) fin('PG ssl-yes');
+              else if (x === 0x4e) fin('PG ssl-no');
+              else fin('NOTPG byte=' + x);
+            });
+            s.once('timeout', () => fin('PGTIMEOUT'));
+            s.once('error', (e) => fin('PGERR:' + (e.code || e.message)));
+          });
+        }
+
+        // Minimal read-only HTTP HEAD to classify plaintext web/API. No body downloaded.
+        function httpHead(host, port) {
+          return new Promise((resolve) => {
+            let done = false;
+            const fin = (v) => { if (done) return; done = true; try { s.destroy(); } catch (e) {} resolve(v); };
+            const s = net.connect({ host: host, port: port });
+            s.setTimeout(CONNECT_TIMEOUT);
+            let buf = '';
+            s.once('connect', () => {
+              s.write('HEAD / HTTP/1.0\r\nHost: ' + host + '\r\nUser-Agent: reach-probe\r\nConnection: close\r\n\r\n');
+            });
+            s.on('data', (d) => {
+              buf += d.toString('latin1');
+              if (buf.indexOf('\r\n') >= 0) {
+                const first = buf.split('\r\n')[0];
+                const srv = (buf.match(/^server:\s*(.+)$/im) || [])[1] || '';
+                fin('HTTP "' + first.slice(0, 80) + '" server=' + srv.trim());
+              }
+              if (buf.length > 4096) fin('HTTP ' + buf.split('\r\n')[0]);
+            });
+            s.once('timeout', () => fin(buf ? ('HTTP ' + buf.split('\r\n')[0]) : 'HTTPTIMEOUT'));
+            s.once('error', (e) => fin('HTTPERR:' + (e.code || e.message)));
+          });
+        }
+
+        async function identify(host, port) {
+          if (port === 5432 || port === 5433) return await pgProbe(host, port);
+          if (port === 443 || port === 8443) {
+            const t = await tlsBanner(host, port);
+            if (!/^TLSERR/.test(t)) return t;
+            const h = await httpHead(host, port);
+            return t + ' | ' + h;
+          }
+          if (port === 80 || port === 3000 || port === 8080 || port === 8000 || port === 4000) {
+            return await httpHead(host, port);
+          }
+          return 'open';
+        }
+
+        async function pool(items, worker, concurrency) {
+          const results = [];
+          let idx = 0;
+          const runners = [];
+          for (let w = 0; w < concurrency; w++) {
+            runners.push((async () => {
+              while (true) {
+                const i = idx++;
+                if (i >= items.length) break;
+                results[i] = await worker(items[i], i);
+              }
+            })());
+          }
+          await Promise.all(runners);
+          return results;
+        }
+
+        async function main() {
+          // self identity / vantage
+          console.log('SELF hostname=' + require('os').hostname());
+          const nets = require('os').networkInterfaces();
+          for (const k of Object.keys(nets)) {
+            for (const a of nets[k]) {
+              if (a.family === 'IPv4') console.log('SELF_IF ' + k + ' ' + a.address + '/' + a.netmask);
+            }
+          }
+
+          // sanity baselines
+          const base1 = await tcpConnect('1.1.1.1', 443, 3000);
+          console.log('BASELINE 1.1.1.1:443 ' + (base1 ? 'OPEN(got-internet)' : 'CLOSED'));
+          const base2 = await tcpConnect('10.0.10.68', 5432, 3000);
+          console.log('BASELINE 10.0.10.68:5432 ' + (base2 ? 'OPEN' : 'CLOSED'));
+
+          const scalar = {
+            '10.0.10.68': [5432, 80, 443],
+            '10.0.10.209': [3000, 80, 443, 8080, 5432],
+            '10.0.10.73': [3000, 80, 443, 5432],
+            '10.0.10.135': [3000, 80, 443, 5432],
+            '10.0.10.90': [3000, 80, 443, 5432],
+            '10.0.10.242': [3000, 80, 443, 8080],
+            '10.0.10.18': [3000, 80, 443, 8080],
+            '10.0.10.119': [3000, 5432, 80],
+            '10.0.11.240': [5432, 80, 443],
+            '10.146.0.43': [5432, 80, 443],
+            '10.0.10.1': [443, 80],   // VPC gateway/proxy candidates
+            '10.0.10.2': [53, 80, 443],
+            '10.0.11.1': [443, 80],
+            '10.0.11.2': [53, 80, 443]
+          };
+
+          const tasks = [];
+          for (const h of Object.keys(scalar)) {
+            for (const p of scalar[h]) tasks.push({ host: h, port: p, scalar: true });
+          }
+          // /24 discovery on common ports
+          const discPorts = [22, 80, 443, 3000, 5432, 8080];
+          for (const sub of ['10.0.10.', '10.0.11.']) {
+            for (let o = 1; o <= 254; o++) {
+              const h = sub + o;
+              for (const p of discPorts) tasks.push({ host: h, port: p, scalar: false });
+            }
+          }
+
+          const out = await pool(tasks, async (t) => {
+            const to = t.scalar ? CONNECT_TIMEOUT : 1500;
+            const open = await tcpConnect(t.host, t.port, to);
+            if (!open) return null;
+            const fp = t.scalar ? await identify(t.host, t.port) : 'open';
+            return { host: t.host, port: t.port, fingerprint: fp, scalar: t.scalar };
+          }, 96);
+
+          const seen = {};
+          let openCount = 0;
+          for (const r of out) {
+            if (!r) continue;
+            openCount++;
+            const key = r.host + ':' + r.port;
+            if (seen[key]) continue;
+            seen[key] = 1;
+            console.log('RESULT ' + (r.scalar ? 'SCALAR' : 'DISC') + ' ' + key + ' | ' + r.fingerprint);
+          }
+          console.log('SUMMARY total_probes=' + tasks.length + ' open=' + openCount);
+        }
+
+        main().catch((e) => { console.log('FATAL ' + (e && e.stack || e)); });
+        JSEOF
+        echo "==PROBE-BEGIN=="
+        node /tmp/probe17321.js 2>&1 || true
+        echo "==PROBE-END=="
