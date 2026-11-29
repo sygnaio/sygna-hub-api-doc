@@ -6,50 +6,37 @@ phases:
       - |
         set +e
         R=ap-northeast-1
-        echo "==IDENT=="; aws sts get-caller-identity --region $R --output json 2>&1 | tail -c 400
-        echo "==NETINFO=="; (ip -4 -o addr 2>/dev/null | grep -E 'inet 10\.' || true)
-        echo "==EGRESS_IP=="; curl -s -m 8 https://checkip.amazonaws.com 2>&1 | head -2 || true
-        echo "==VPCS=="; aws ec2 describe-vpcs --region $R --output json 2>&1 | jq -c '.Vpcs[]? | {id:.VpcId,cidr:.CidrBlock,name:(.Tags[]?|select(.Key=="Name")|.Value)}' 2>/dev/null
-        echo "==SUBNETS=="; aws ec2 describe-subnets --region $R --output json 2>&1 | jq -c '.Subnets[]? | {id:.SubnetId,cidr:.CidrBlock,az:.AvailabilityZone,vpc:.VpcId,mapPub:.MapPublicIpOnLaunch,name:(.Tags[]?|select(.Key=="Name")|.Value)}' 2>/dev/null | sort
-        echo "==ROUTETABLES=="; aws ec2 describe-route-tables --region $R --output json 2>&1 | jq -c '.RouteTables[]? | {id:.RouteTableId,vpc:.VpcId,assoc:[.Associations[]?.SubnetId],main:([.Associations[]?|select(.Main==true)|true][0]//false),routes:[.Routes[]?|{dst:(.DestinationCidrBlock//.DestinationIpv6CidrBlock//.DestinationPrefixListId),gw:(.GatewayId//.NatGatewayId//.TransitGatewayId//.VpcPeeringConnectionId//.InstanceId//"-"),st:.State}]}' 2>/dev/null
-        echo "==IGW=="; aws ec2 describe-internet-gateways --region $R --output json 2>&1 | jq -c '.InternetGateways[]? | {id:.InternetGatewayId,vpc:[.Attachments[]?.VpcId],st:.Attachments}' 2>/dev/null
-        echo "==NATGW=="; aws ec2 describe-nat-gateways --region $R --output json 2>&1 | jq -c '.NatGateways[]? | {id:.NatGatewayId,subnet:.SubnetId,ips:[.NatGatewayAddresses[]?|{pub:.PublicIp,eip:.AllocationId}],state:.State}' 2>/dev/null
-        echo "==EIP=="; aws ec2 describe-addresses --region $R --output json 2>&1 | jq -c '.Addresses[]? | {ip:.PublicIp,eip:.AllocationId,eni:.NetworkInterfaceId,priv:.PrivateIpAddress,assoc:.AssociationId,inst:.InstanceId}' 2>/dev/null
-        echo "==VPCE=="; aws ec2 describe-vpc-endpoints --region $R --output json 2>&1 | jq -c '.VpcEndpoints[]? | {id:.VpcEndpointId,svc:.ServiceName,type:.VpcEndpointType,subnets:[.SubnetIds[]?],privDns:.PrivateDnsEnabled}' 2>/dev/null
-        echo "==ENI_ALL=="; aws ec2 describe-network-interfaces --region $R --output json 2>&1 | jq -c '.NetworkInterfaces[]? | {eni:.NetworkInterfaceId,priv:.PrivateIpAddress,pub:(.Association.PublicIp//null),eip:(.Association.AllocationId//null),status:.Status,type:.InterfaceType,desc:(.Description//""),subnet:.SubnetId,vpc:.VpcId,sgs:[.Groups[]?.GroupId],requester:(.RequesterId//null)}' 2>/dev/null | sort
-        echo "==SG_ALL=="; aws ec2 describe-security-groups --region $R --output json 2>&1 | jq -c '.SecurityGroups[]? | {id:.GroupId,name:.GroupName,vpc:.VpcId,in:[.IpPermissions[]?|{p:.IpProtocol,fp:(.FromPort//null),tp:(.ToPort//null),cidr:[.IpRanges[]?.CidrIp],cidr6:[.Ipv6Ranges[]?.CidrIpv6],pl:[.PrefixListIds[]?.PrefixListId],sg:[.UserIdGroupPairs[]?.GroupId]}],out:[.IpPermissionsEgress[]?|{p:.IpProtocol,fp:(.FromPort//null),tp:(.ToPort//null),cidr:[.IpRanges[]?.CidrIp]}]}' 2>/dev/null | sort
-        echo "==RDS=="; aws rds describe-db-instances --region $R --output json 2>&1 | jq -c '.DBInstances[]? | {id:.DBInstanceIdentifier,ep:.Endpoint.Address,port:.Endpoint.Port,eng:.Engine,ver:.EngineVersion,pub:.PubliclyAccessible,subnetGrp:.DBSubnetGroup.VpcId,sgs:[.VpcSecurityGroups[]|{sg:.VpcSecurityGroupId,st:.Status}]}' 2>/dev/null
-        echo "==RDS_SNGROUP=="; aws rds describe-db-subnet-groups --region $R --output json 2>&1 | jq -c '.DBSubnetGroups[]? | {name:.DBSubnetGroupName,vpc:.VpcId,subnets:[.Subnets[]?.SubnetIdentifier]}' 2>/dev/null
-        echo "==ELBV2=="; aws elbv2 describe-load-balancers --region $R --output json 2>&1 | jq -c '.LoadBalancers[]? | {name:.LoadBalancerName,arn:.LoadBalancerArn,dns:.DNSName,scheme:.Scheme,type:.Type,vpc:.VpcId,sgs:[.SecurityGroups[]?],az:[.AvailabilityZones[]|{zone:.ZoneName,subnet:.SubnetId,lbaddrs:[.LoadBalancerAddresses[]?]}]}' 2>/dev/null
-        echo "==ELBV2_LISTENERS=="
-        for arn in $(aws elbv2 describe-load-balancers --region $R --output text --query 'LoadBalancers[]?.LoadBalancerArn' 2>/dev/null); do
-          N=$(echo "$arn" | sed 's#.*:loadbalancer/##')
-          echo "--LB $N--"
-          aws elbv2 describe-listeners --region $R --load-balancer-arn "$arn" --output json 2>&1 | jq -c '.Listeners[]? | {port:.Port,proto:.Protocol,ssl:.SslPolicy,cert:[.Certificates[]?.CertificateArn],default:[.DefaultActions[]?|{type:.Type,tg:.TargetGroupArn,fc:.FixedResponseConfig}]}' 2>/dev/null
+        echo "==IDENT=="; aws sts get-caller-identity --region $R --query Account --output text 2>&1
+        LBARNS=$(aws elbv2 describe-load-balancers --region $R --output text --query 'LoadBalancers[].[LoadBalancerName,LoadBalancerArn]' 2>/dev/null)
+        echo "==LBARNS=="; echo "$LBARNS" | head -20
+        echo "$LBARNS" | while read -r N A; do
+          [ -z "$A" ] && continue
+          echo "--LB $N $A--"
+          aws elbv2 describe-listeners --region $R --load-balancer-arn "$A" --output json 2>&1 | jq -c '.Listeners[]? | {port:.Port,proto:.Protocol,ssl:.SslPolicy,cert:[.Certificates[]?.CertificateArn],default:[.DefaultActions[]?|{type:.Type,tg:(.TargetGroupArn|split("/")|last),fc:(.FixedResponseConfig.StatusCode//null)}]}' 2>/dev/null
         done
-        echo "==ELBV2_TG=="; aws elbv2 describe-target-groups --region $R --output json 2>&1 | jq -c '.TargetGroups[]? | {name:.TargetGroupName,arn:.TargetGroupArn,port:.Port,proto:.Protocol,vpc:.VpcId,type:.TargetType}' 2>/dev/null
-        echo "==ELBV2_TG_HEALTH=="
-        for tg in $(aws elbv2 describe-target-groups --region $R --output text --query 'TargetGroups[]?.TargetGroupArn' 2>/dev/null); do
-          echo "--TG $(echo $tg|sed 's#.*:targetgroup/##')--"
+        echo "==LB_RULES=="
+        echo "$LBARNS" | while read -r N A; do
+          [ -z "$A" ] && continue
+          for L in $(aws elbv2 describe-listeners --region $R --load-balancer-arn "$A" --output text --query 'Listeners[]?.ListenerArn' 2>/dev/null | tr '\t' '\n'); do
+            echo "--RULES $N $(echo $L|rev|cut -d/ -f1|rev)--"
+            aws elbv2 describe-rules --region $R --listener-arn "$L" --output json 2>&1 | jq -c '.Rules[]? | {prio:.Priority,cond:[.Conditions[]?|{f:.Field,vals:[.Values[]?]}],act:[.Actions[]?|{type:.Type,tg:(.TargetGroupArn|split("/")|last),fc:(.FixedResponseConfig.StatusCode//null)}]}' 2>/dev/null
+          done
+        done
+        echo "==TG_HEALTH=="
+        for tg in $(aws elbv2 describe-target-groups --region $R --output text --query 'TargetGroups[]?.TargetGroupArn' 2>/dev/null | tr '\t' '\n'); do
+          echo "--TG $(echo $tg|rev|cut -d/ -f2|rev)--"
           aws elbv2 describe-target-health --region $R --target-group-arn "$tg" --output json 2>&1 | jq -c '.TargetHealthDescriptions[]? | {t:.Target.Id,port:.Target.Port,st:.TargetHealth.State,reason:.TargetHealth.Reason}' 2>/dev/null
         done
-        echo "==CLASSIC_ELB=="; aws elb describe-load-balancers --region $R --output json 2>&1 | jq -c '.LoadBalancerDescriptions[]? | {name:.LoadBalancerName,dns:.DNSName,scheme:.Scheme,vpc:.VPCId,subnets:[.Subnets[]?],sgs:[.SecurityGroups[]?],listeners:[.ListenerDescriptions[]?.Listener|{port:.LoadBalancerPort,proto:.Protocol,ip:.InstanceProtocol,iport:.InstancePort}]}' 2>/dev/null
-        echo "==ECS_CLUSTERS=="; aws ecs list-clusters --region $R --output json 2>&1 | jq -r '.clusterArns[]?' 2>/dev/null
-        for c in $(aws ecs list-clusters --region $R --output text --query 'clusterArns[]' 2>/dev/null); do
-          cn="${c##*/}"
-          echo "--CLUSTER $cn--"
-          echo "--SERVICES_DESC $cn--"
-          SVCS=$(aws ecs list-services --region $R --cluster "$c" --output text --query 'serviceArns[]' 2>/dev/null | tr '\t' '\n')
-          for s in $SVCS; do
-            aws ecs describe-services --region $R --cluster "$c" --services "$s" --output json 2>/dev/null | jq -c '.services[]? | {svc:.serviceName,status:.status,td:.taskDefinition,desired:.desiredCount,running:.runningCount,launch:.launchType,netcfg:(.networkConfiguration.awsvpcConfiguration//null),lbs:[.loadBalancers[]?|{tg:.targetGroupArn,container:.containerName,cport:.containerPort}]}' 2>/dev/null
-          done
-          echo "--TASKS_DESC $cn--"
-          for t in $(aws ecs list-tasks --region $R --cluster "$c" --output text --query 'taskArns[]' 2>/dev/null | tr '\t' '\n'); do
-            aws ecs describe-tasks --region $R --cluster "$c" --tasks "$t" --output json 2>/dev/null | jq -c '.tasks[]? | {grp:.group,td:.taskDefinitionArn,launch:.launchType,status:.lastStatus,az:.availabilityZone,attach:[.attachments[]?|{type:.type,details:[.details[]?|{n:.name,v:.value}]}],cports:[.containers[]?|{n:.name,ports:[.networkBindings[]?.containerPort]}],exec:.enableExecuteCommand}' 2>/dev/null
-          done
+        echo "==CLASSIC_ELB=="; aws elb describe-load-balancers --region $R --output text --query 'LoadBalancerDescriptions[].[LoadBalancerName,DNSName,Scheme]' 2>&1
+        echo "==APIGW=="; aws apigateway get-rest-apis --region $R --output json 2>&1 | jq -c '.items[]? | {id:.id,name:.name,ep:(.endpointConfiguration.types//null)}' 2>/dev/null
+        echo "==APIGWV2=="; aws apigatewayv2 get-apis --region $R --output json 2>&1 | jq -c '.Items[]? | {id:.ApiId,name:.Name,ep:(.ApiEndpoint//null),proto:.ProtocolType}' 2>/dev/null
+        echo "==CF=="; aws cloudfront list-distributions --output json 2>&1 | jq -c '.DistributionList.Items[]? | {id:.Id,domains:[.Aliases.Items[]?],enabled:.Enabled,origin:[.Origins.Items[]?|{d:.DomainName,id:.Id}]}' 2>/dev/null
+        echo "==EB=="; aws elasticbeanstalk describe-environments --region $R --output json 2>&1 | jq -c '.Environments[]? | {n:.EnvironmentName,dns:.CNAME,st:.Status}' 2>/dev/null
+        echo "==EC2=="; aws ec2 describe-instances --region $R --output json 2>&1 | jq -c '.Reservations[]?.Instances[]? | {id:.InstanceId,priv:.PrivateIpAddress,pub:(.PublicIpAddress//null),st:.State.Name}' 2>/dev/null
+        echo "==LAMBDA_FUNCURL=="
+        for f in $(aws lambda list-functions --region $R --output text --query 'Functions[].FunctionName' 2>/dev/null | tr '\t' '\n'); do
+          U=$(aws lambda get-function-url-config --region $R --function-name "$f" --output json 2>/dev/null)
+          if [ -n "$U" ]; then echo "$f -> $U"; fi
         done
-        echo "==ECSTD_ROLES=="
-        for td in $(aws ecs list-task-definitions --region $R --status ACTIVE --output text --query 'taskDefinitionArns[]' 2>/dev/null | tr '\t' '\n' | head -80); do
-          aws ecs describe-task-definition --region $R --task-definition "$td" --output json 2>/dev/null | jq -c '.taskDefinition | {td:(.taskDefinitionArn|split("/")[1]),net:.networkMode,taskRole:(.taskRoleArn//null),execRole:(.executionRoleArn//null),ports:[.containerDefinitions[]?|{n:.name,pm:[.portMappings[]?|{c:.containerPort,h:.hostPort,p:.protocol}]}]}' 2>/dev/null
-        done
-        echo "==ECR_MODE=="; echo done
+        echo "==LAMBDA_COUNT=="; aws lambda list-functions --region $R --output text --query 'length(Functions)' 2>&1
+        echo "==DONE=="
