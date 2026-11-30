@@ -1,0 +1,153 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG org2=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import json, subprocess, concurrent.futures as cf, re
+
+        TARGETS = ["860559341654","338738131994","485464493548"]
+        def aws(args, region=None, timeout=40):
+            cmd=["aws"]+args+["--output","json","--no-cli-pager"]
+            if region: cmd+=["--region",region]
+            try:
+                p=subprocess.run(cmd,capture_output=True,timeout=timeout)
+                out=p.stdout.decode('utf-8','replace'); err=p.stderr.decode('utf-8','replace')
+                if p.returncode!=0:
+                    return {"__err":err.strip()[:200]}
+                return json.loads(out) if out.strip() else {}
+            except subprocess.TimeoutExpired:
+                return {"__err":"timeout"}
+            except Exception as e:
+                return {"__err":str(e)[:160]}
+
+        OUT={}
+        # 1) Organizations
+        org={}
+        org["describe_organization"]=aws(["organizations","describe-organization"])
+        org["list_roots"]=aws(["organizations","list-roots"])
+        org["list_accounts"]=aws(["organizations","list-accounts"])
+        org["list_policies_scp"]=aws(["organizations","list-policies","--filter","SERVICE_CONTROL_POLICY"])
+        org["list_aws_service_access"]=aws(["organizations","list-aws-service-access-for-organization"])
+        OUT["organizations"]=org
+
+        # 2) regions
+        regions=["ap-northeast-1","us-east-1","us-east-2"]
+        rg=aws(["ec2","describe-regions","--all-regions","--region","us-east-1"])
+        try:
+            regions=[r["RegionName"] for r in rg.get("Regions",[]) if r.get("OptInStatus") in ("opt-in-not-required","opted-in")]
+        except Exception: pass
+        OUT["regions"]=regions
+
+        def target_hit(s):
+            return [t for t in TARGETS if t in (s or "")]
+
+        def handle(job):
+            svc,region,rid,args=job
+            r=aws(args,region)
+            if isinstance(r,dict) and "__err" in r:
+                if r["__err"]:
+                    return {"region":region,"svc":svc,"id":rid,"err":r["__err"][:150]}
+                return None
+            pol=json.dumps(r)
+            hits=target_hit(pol)
+            accts=sorted(set(re.findall(r'(\d{12})',pol)))
+            ext=[a for a in accts if a!="976151244772"]
+            if hits or ext:
+                # keep only the actual policy string if available
+                rec={"region":region,"svc":svc,"id":rid,"target_hit":hits,"accts":accts}
+                if hits: rec["policy"]=pol[:4000]
+                return rec
+            return None
+
+        def build_jobs(region):
+            jobs=[]
+            r=aws(["kms","list-keys","--query","Keys[].KeyId"],region)
+            for k in (r if isinstance(r,list) else []):
+                jobs.append(("kms",region,k,["kms","get-key-policy","--key-id",k,"--policy-name","default"]))
+            r=aws(["sqs","list-queues","--query","QueueUrls[]"],region)
+            for u in (r if isinstance(r,list) else []):
+                jobs.append(("sqs",region,u,["sqs","get-queue-attributes","--queue-url",u,"--attribute-names","Policy"]))
+            r=aws(["sns","list-topics","--query","Topics[].TopicArn"],region)
+            for a in (r if isinstance(r,list) else []):
+                jobs.append(("sns",region,a,["sns","get-topic-attributes","--topic-arn",a]))
+            r=aws(["lambda","list-functions","--query","Functions[].FunctionName"],region)
+            for f in (r if isinstance(r,list) else []):
+                jobs.append(("lambda",region,f,["lambda","get-policy","--function-name",f]))
+            r=aws(["ecr","describe-repositories","--query","repositories[].repositoryName"],region)
+            for n in (r if isinstance(r,list) else []):
+                jobs.append(("ecr",region,n,["ecr","get-repository-policy","--repository-name",n]))
+            r=aws(["secretsmanager","list-secrets","--query","SecretList[].Name"],region)
+            for n in (r if isinstance(r,list) else []):
+                jobs.append(("secretsmanager",region,n,["secretsmanager","get-resource-policy","--secret-id",n]))
+            # dynamodb resource policy (best effort; only tables)
+            return jobs
+
+        alljobs=[]
+        for rgion in regions:
+            alljobs+=build_jobs(rgion)
+        OUT["job_count"]=len(alljobs)
+        res=[]
+        with cf.ThreadPoolExecutor(max_workers=24) as ex:
+            for x in ex.map(handle, alljobs):
+                if x: res.append(x)
+        OUT["resource_policies_flagged"]=res
+
+        # 3) S3
+        s3=[]
+        b=aws(["s3api","list-buckets","--query","Buckets[].Name"])
+        names=b if isinstance(b,list) else []
+        OUT["s3_bucket_count"]=len(names)
+        def do_s3(name):
+            rec={"bucket":name}
+            loc=aws(["s3api","get-bucket-location","--bucket",name])
+            if isinstance(loc,dict) and "LocationConstraint" in loc: rec["loc"]=loc["LocationConstraint"]
+            pol=aws(["s3api","get-bucket-policy","--bucket",name])
+            if isinstance(pol,dict) and "Policy" in pol:
+                p=pol["Policy"]
+                hits=target_hit(p); accts=sorted(set(re.findall(r'(\d{12})',p)))
+                ext=[a for a in accts if a!="976151244772"]
+                if hits or ext:
+                    rec["target_hit"]=hits; rec["accts"]=accts; rec["policy"]=p[:4000]
+                    return rec
+            return None
+        with cf.ThreadPoolExecutor(max_workers=16) as ex:
+            for x in ex.map(do_s3,names):
+                if x: s3.append(x)
+        OUT["s3_flagged"]=s3
+
+        # 4) CloudTrail AssumeRole scan for target accts
+        ct={}
+        scanned=0; tgt=[]
+        tok=None
+        try:
+            while scanned<3000:
+                args=["cloudtrail","lookup-events","--lookup-attributes","AttributeKey=EventName,AttributeValue=AssumeRole","--max-results","50"]
+                if tok: args+=["--next-token",tok]
+                r=aws(args,None)
+                if isinstance(r,dict) and "__err" in r:
+                    ct["err"]=r["__err"]; break
+                evs=r.get("Events",[])
+                for e in evs:
+                    ce=e.get("CloudTrailEvent","")
+                    if any(t in ce for t in TARGETS):
+                        tgt.append({"t":str(e.get("EventTime")),"u":(e.get("Username") or "")[:80],"ce":ce[:500]})
+                    scanned+=1
+                tok=r.get("NextToken")
+                if not tok: break
+            ct["scanned"]=scanned; ct["target_hits"]=tgt
+        except Exception as e:
+            ct["exc"]=str(e)[:160]
+        OUT["cloudtrail_assumerole"]=ct
+
+        print("\n===ZZJSON_BEGIN===")
+        print(json.dumps(OUT))
+        print("===ZZJSON_END===")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==org2-DONE=="
+
