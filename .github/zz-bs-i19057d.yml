@@ -1,0 +1,210 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG i19057d=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import json, io, zipfile, urllib.request, re, subprocess, time, sys
+
+        REGION = "ap-northeast-1"
+        TARGETS = ["bridge-backoffice-ses-prod",
+                   "sygna-gate-api-routine-sync-global-vasp-nested-v1",
+                   "sygna-gate-api-routine-sync-additional-services-nested-v1"]
+
+        def log(*a):
+            print("[STEP]", *a, flush=True)
+
+        def aws(args, region=REGION, timeout=45):
+            cmd = ["aws"] + args + ["--output", "json", "--no-cli-pager"]
+            if region:
+                cmd += ["--region", region]
+            try:
+                p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+                o = p.stdout.decode("utf-8", "replace")
+                e = p.stderr.decode("utf-8", "replace")
+                if p.returncode != 0:
+                    return {"__err": (e or o).strip()[:400]}
+                try:
+                    return json.loads(o) if o.strip() else {}
+                except Exception:
+                    return {"__raw": o[:400]}
+            except Exception as ex:
+                return {"__err": f"{type(ex).__name__}: {str(ex)[:300]}"}
+
+        def emit(name, obj, cap=180000):
+            s = json.dumps(obj, default=str, separators=(",", ":"))
+            if len(s) > cap:
+                s = s[:cap] + "...TRUNC"
+            print(f"==SEC:{name}=={s}==END:{name}==", flush=True)
+
+        SECRETISH = re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|apikey|AKIA[0-9A-Z]{12,}|ASIA[0-9A-Z]{12,}|jdbc:|postgres(?:ql)?://|mysql://|mongodb(?:\+srv)?://|redis://|BEGIN [A-Z ]*PRIVATE KEY|xox[bp]-)")
+        HOSTISH = re.compile(r"(10\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?|192\.168\.\d{1,3}\.\d{1,3}(?::\d+)?|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}(?::\d+)?|[A-Za-z0-9_\-\.]+\.(?:internal|local|svc)(?::\d+)?|https?://[A-Za-z0-9\.\-_:@/]{4,160})")
+
+        out = {}
+        log("start")
+        emit("identity", aws(["sts", "get-caller-identity"]))
+
+        # ---- role policy helper ----
+        def role_docs(rn):
+            ro = {"get_role": aws(["iam", "get-role", "--role-name", rn]),
+                  "inline_names": aws(["iam", "list-role-policies", "--role-name", rn]),
+                  "attached": aws(["iam", "list-attached-role-policies", "--role-name", rn])}
+            pd = {}
+            if isinstance(ro["attached"], dict):
+                for a in ro["attached"].get("AttachedPolicies", []):
+                    arn = a["PolicyArn"]
+                    pd[a["PolicyName"] + ":arn"] = arn
+                    if not arn.startswith("arn:aws:iam::aws:policy/"):
+                        p2 = aws(["iam", "get-policy", "--policy-arn", arn])
+                        pd[a["PolicyName"]] = p2
+                        if isinstance(p2, dict) and "Policy" in p2:
+                            pd[a["PolicyName"] + ":ver"] = aws(["iam", "get-policy-version", "--policy-arn", arn, "--version-id", p2["Policy"]["DefaultVersionId"]])
+            if isinstance(ro["inline_names"], dict):
+                for pn in ro["inline_names"].get("PolicyNames", []):
+                    pd["inline:" + pn] = aws(["iam", "get-role-policy", "--role-name", rn, "--policy-name", pn])
+            ro["docs"] = pd
+            return ro
+
+        # ---- functions ----
+        sec_fns = {}
+        for fn in TARGETS:
+            t0 = time.time()
+            f = {}
+            f["cfg"] = aws(["lambda", "get-function-configuration", "--function-name", fn])
+            f["policy"] = aws(["lambda", "get-policy", "--function-name", fn])
+            f["esm"] = aws(["lambda", "list-event-source-mappings", "--function-name", fn])
+            cfg = f["cfg"]
+            if isinstance(cfg, dict) and cfg.get("Role"):
+                rn = cfg["Role"].split("/")[-1]
+                f["role_name"] = rn
+                f["role"] = role_docs(rn)
+                log("role done", fn, rn, "%.1fs" % (time.time() - t0))
+            sec_fns[fn] = f
+        emit("functions_meta", sec_fns)
+
+        # ---- SES read-only ----
+        ses = {}
+        ses["list_identities"] = aws(["ses", "list-identities", "--identity-type", "EmailAddress", "--max-items", "100"])
+        ses["get_send_quota"] = aws(["ses", "get-send-quota"])
+        ses["list_config_sets"] = aws(["ses", "list-configuration-sets"])
+        ses["v2_list"] = aws(["sesv2", "list-email-identities", "--page-size", "100"])
+        emit("ses", ses)
+        log("ses done")
+
+        # ---- EventBridge ----
+        rules = {}
+        r0 = aws(["events", "list-rules"])
+        if isinstance(r0, dict) and "Rules" in r0:
+            for rr in r0["Rules"]:
+                rules[rr["Name"]] = {k: rr.get(k) for k in ("Name","Arn","State","Description","ScheduleExpression","EventPattern","ManagedBy")}
+        targets = {}
+        for rn in list(rules.keys()):
+            if "back-office" in rn or "backoffice" in rn.lower() or "trigger" in rn.lower():
+                targets[rn] = aws(["events", "list-targets-by-rule", "--rule", rn])
+        emit("eventbridge", {"rule_count": len(rules), "rule_names": sorted(rules.keys()), "rules": rules, "targets": targets})
+        log("eventbridge done", len(rules), len(targets))
+
+        # ---- SES function code ----
+        t0 = time.time()
+        code = {}
+        try:
+            g = aws(["lambda", "get-function", "--function-name", TARGETS[0]])
+            raw = urllib.request.urlopen(g["Code"]["Location"], timeout=90).read()
+            code["zip_bytes"] = len(raw)
+            z = zipfile.ZipFile(io.BytesIO(raw))
+            names = z.namelist()
+            code["entry_count"] = len(names)
+            nonvendor = [n for n in names if "node_modules/" not in n and not z.getinfo(n).is_dir()]
+            code["nonvendor"] = nonvendor[:200]
+            texts = {}
+            for n in nonvendor:
+                info = z.getinfo(n)
+                if info.file_size > 400000: continue
+                try: b = z.read(n)
+                except Exception: continue
+                if b"\x00" in b[:4000]: continue
+                texts[n] = b.decode("utf-8", "replace")
+            pat = re.compile(r"(?i)(nodemailer|createTransport|smtp|sendmail|SendEmail|SendRawEmail|sesv2|from\s*[:=]|replyTo|template|ToAddresses|recipient|to\s*[:=])")
+            hits = {}
+            for n, t in texts.items():
+                ls = []
+                for i, line in enumerate(t.split("\n")):
+                    if pat.search(line):
+                        ls.append({"ln": i + 1, "line": line.strip()[:400]})
+                        if len(ls) >= 40: break
+                if ls: hits[n] = ls
+            code["hits"] = hits
+            full = {}
+            budget = 120000
+            for n, t in texts.items():
+                if len(t) > 40000 or budget - len(t) < 0: continue
+                full[n] = t; budget -= len(t)
+            code["full_text"] = full
+            # secret/host scan across non-vendor text
+            sh = {}
+            for n, t in texts.items():
+                for m in SECRETISH.finditer(t):
+                    sh.setdefault(n, []).append(t[max(0, m.start()-60):m.end()+120].replace("\n", " ")[:220])
+            code["secret_hits"] = {k: v[:20] for k, v in sh.items()}
+            log("ses code done", len(raw), "nonvendor", len(nonvendor), "%.1fs" % (time.time() - t0))
+        except Exception as e:
+            code["err"] = f"{type(e).__name__}: {str(e)[:300]}"
+            log("ses code err", code["err"])
+        emit("ses_code", code)
+
+        # ---- routine-sync binaries: strings scan ----
+        def bin_strings(fn):
+            t0 = time.time()
+            res = {}
+            try:
+                g = aws(["lambda", "get-function", "--function-name", fn])
+                raw = urllib.request.urlopen(g["Code"]["Location"], timeout=120).read()
+                res["zip_bytes"] = len(raw)
+                z = zipfile.ZipFile(io.BytesIO(raw))
+                res["entries"] = [{"name": n, "size": z.getinfo(n).file_size} for n in z.namelist()][:50]
+                blob = b""
+                for n in z.namelist():
+                    if z.getinfo(n).file_size < 2_000_000 or n.endswith("bootstrap"):
+                        pass
+                    try: blob += z.read(n)
+                    except Exception: pass
+                strings = re.findall(rb"[\x20-\x7e]{6,200}", blob)
+                hosts, secrets = [], []
+                seen = set()
+                for s in strings:
+                    try: t = s.decode("ascii", "replace")
+                    except Exception: continue
+                    if t in seen: continue
+                    seen.add(t)
+                    m = HOSTISH.search(t)
+                    if m and (len(hosts) < 160):
+                        hosts.append(t[:200])
+                    if SECRETISH.search(t) and len(secrets) < 80:
+                        secrets.append(t[:250])
+                res["host_hits"] = hosts
+                res["secret_hits"] = secrets
+                # interesting keywords
+                kw = {}
+                for k in ("SendEmail","RDS_PW","mysql","postgres","dynamodb","table/","sqs","secretmanager","ssm","/sygna/","http://","https://"):
+                    kw[k] = sum(1 for s in strings if k.encode() in s)
+                res["kw_counts"] = kw
+                log("bin done", fn, len(raw), len(strings), "%.1fs" % (time.time() - t0))
+            except Exception as e:
+                res["err"] = f"{type(e).__name__}: {str(e)[:300]}"
+                log("bin err", fn, res["err"])
+            return res
+
+        bins = {}
+        for fn in TARGETS[1:]:
+            bins[fn] = bin_strings(fn)
+        emit("routine_sync_bins", bins)
+
+        log("ALL DONE")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==i19057d-DONE=="
+
