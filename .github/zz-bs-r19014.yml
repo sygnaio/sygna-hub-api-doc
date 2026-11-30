@@ -1,0 +1,33 @@
+version: 0.2
+env:
+  shell: bash
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==RECOVER19014-BEGIN=="
+      - export AWS_REGION=ap-northeast-1
+      - export AWS_DEFAULT_REGION=ap-northeast-1
+      - |
+        LG="bridge-bob-v2-prod-marketFindercontainerLogGroup1E5A7599-zkezfmccEJEj"
+        LS="marketFinder-container/marketFinder-container/75a4ac777fff4e49bea3ed43e09b083e"
+        TOK=""
+        > /tmp/shlog.txt
+        for p in $(seq 1 2000); do
+          if [ -z "$TOK" ]; then
+            aws logs get-log-events --region "$AWS_REGION" --log-group-name "$LG" --log-stream-name "$LS" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/dev/null
+          else
+            aws logs get-log-events --region "$AWS_REGION" --log-group-name "$LG" --log-stream-name "$LS" --limit 10000 --next-token "$TOK" --start-from-head --output json > /tmp/le.json 2>/dev/null
+          fi
+          jq -r '.events[].message' /tmp/le.json >> /tmp/shlog.txt 2>/dev/null
+          NEW=$(jq -r '.nextForwardToken // empty' /tmp/le.json 2>/dev/null)
+          if [ -z "$NEW" ] || [ "$NEW" = "$TOK" ]; then break; fi
+          TOK="$NEW"
+          if [ -z "$(jq -r '.events|length' /tmp/le.json 2>/dev/null)" ]; then break; fi
+        done
+        echo "TOTAL_EVENTS_LINES=$(wc -l < /tmp/shlog.txt)"
+        echo "==RECOVER-DUMP-BEGIN=="
+        grep -E 'DUMP\|tbl_shyft_attestations_p0(0[5-9]|1[0-2])\|' /tmp/shlog.txt || echo "NO_MATCH"
+        echo "==RECOVER-DUMP-END=="
+        grep -E 'SHYFT_DONE|SHYFT part=1[0-3]' /tmp/shlog.txt || true
+      - echo "==RECOVER19014-END=="
