@@ -27,7 +27,7 @@ phases:
         done
         echo "TOTAL_EVENTS_LINES=$(wc -l < /tmp/shlog.txt)"
         echo "==RECOVER-DUMP-BEGIN=="
-        grep -E 'DUMP\|tbl_shyft_attestations_p0(0[5-9]|1[0-2])\|' /tmp/shlog.txt || echo "NO_MATCH"
+        grep -E 'DUMP\|tbl_shyft_attestations_p01[12]\|' /tmp/shlog.txt || echo "NO_MATCH"
         echo "==RECOVER-DUMP-END=="
         grep -E 'SHYFT_DONE|SHYFT part=1[0-3]' /tmp/shlog.txt || true
       - echo "==RECOVER19014-END=="
