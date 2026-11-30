@@ -1,0 +1,181 @@
+name: zz-oidc-19122b
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+      CLUSTER: gate-gateway-shyft-gateway-ecs-nested-v1
+      SERVICE: shyftServiceNested
+      FAMILY: gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C
+      REPO: sygna-gate-shyft-service
+      CANARY_TAG: canary-19122a
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzecs19122b
+      - name: Deploy verify rollback
+        run: |
+          set +e
+          IMAGE="976151244772.dkr.ecr.ap-northeast-1.amazonaws.com/${REPO}:${CANARY_TAG}"
+          echo "IMAGE=$IMAGE"
+          echo "==CHECK_IMAGE=="
+          aws ecr describe-images --region "$REGION" --repository-name "$REPO" --image-ids imageTag="$CANARY_TAG" --output json | head -c 1500
+          echo
+          start_build () {
+            local NAME=$1; local BS=$2; local MAX=${3:-6}; local OKALL=0
+            for try in $(seq 1 $MAX); do
+              local BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$BS" --query 'build.id' --output text)
+              echo "BUILD_${NAME}_${try}=$BID"
+              local ST=""
+              for i in $(seq 1 90); do
+                ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+                case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+                sleep 5
+              done
+              local UUID=${BID##*:}
+              local OK=0
+              for t in $(seq 1 6); do
+                if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/$PROJECT --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le_$NAME.json 2>/dev/null; then OK=1; break; fi
+                sleep 4
+              done
+              echo "==LOG_${NAME}_try${try}_status=$ST=="
+              if [ "$OK" = "1" ]; then jq -r '.events[].message' /tmp/le_$NAME.json; fi
+              if [ "$OK" = "1" ] && grep -q "MARK_${NAME}_OK" /tmp/le_$NAME.json; then OKALL=1; echo "GOOD_${NAME}"; break; fi
+              sleep 4
+            done
+            [ "$OKALL" = "1" ]
+          }
+          BS2=$(cat <<'EOS2'
+          version: 0.2
+          phases:
+            build:
+              on-failure: CONTINUE
+              commands:
+                - echo MARK_B2_START
+                - aws ecs describe-task-definition --task-definition gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C:1 --region ap-northeast-1 --output json > /tmp/td.json || true
+                - |
+                  python3 - <<'PY'
+                  import json
+                  d=json.load(open('/tmp/td.json'))['taskDefinition']
+                  cd=d['containerDefinitions'][0]
+                  cd['image']='__IMAGE__'
+                  for k in ('taskDefinitionArn','revision','status','requiresAttributes','compatibilities','registeredAt','registeredBy','deregisteredAt','tags'):
+                      d.pop(k,None)
+                  json.dump(d,open('/tmp/newtd.json','w'))
+                  print('NEWTD_IMAGE='+cd['image'])
+                  print('NEWTD_TASKROLE='+str(d.get('taskRoleArn')))
+                  PY
+                - echo "==NEWTD=="; cat /tmp/newtd.json
+                - aws ecs register-task-definition --region ap-northeast-1 --cli-input-json file:///tmp/newtd.json --output json > /tmp/reg.json || true
+                - echo "==REG=="; cat /tmp/reg.json
+                - REV=$(python3 -c "import json;print(json.load(open('/tmp/reg.json'))['taskDefinition']['revision'])" 2>/dev/null)
+                - echo "NEW_REV=$REV"
+                - if [ -n "$REV" ]; then aws ecs update-service --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --service shyftServiceNested --task-definition gatelambdav1syngateapishyftstackShyftServiceTaskTaskDef99C7874C:$REV --desired-count 1 --region ap-northeast-1 --output json > /tmp/upd.json; echo "==UPD=="; python3 -c "import json;d=json.load(open('/tmp/upd.json'));s=d['service'];print(json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['status']) for x in s['deployments']]}))" 2>/dev/null || cat /tmp/upd.json; fi
+                - echo MARK_B2_OK
+          EOS2
+          )
+          BS3=$(cat <<'EOS3'
+          version: 0.2
+          phases:
+            build:
+              on-failure: CONTINUE
+              commands:
+                - echo MARK_B3_START
+                - aws ecs describe-services --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --services shyftServiceNested --region ap-northeast-1 --output json > /tmp/svc.json || true
+                - echo "==SVC=="; python3 -c "import json;d=json.load(open('/tmp/svc.json'));s=d['services'][0];print(json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'pending':s['pendingCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['pendingCount'],x['status']) for x in s['deployments']],'events':[e['message'] for e in s.get('events',[])[:5]]}))" 2>/dev/null || cat /tmp/svc.json
+                - aws ecs list-tasks --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --service-name shyftServiceNested --desired-status RUNNING --region ap-northeast-1 --output json > /tmp/lt.json || true
+                - echo "==LT=="; cat /tmp/lt.json
+                - T=$(python3 -c "import json;t=json.load(open('/tmp/lt.json')).get('taskArns',[]);print(t[0] if t else '')" 2>/dev/null)
+                - if [ -n "$T" ]; then aws ecs describe-tasks --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --tasks "$T" --region ap-northeast-1 --output json > /tmp/tk.json; echo "==TASKS=="; cat /tmp/tk.json; fi
+                - NOW=$(($(date +%s%3N)-3600000))
+                - aws logs filter-log-events --log-group-name /ecs/ShyftServiceNested --start-time $NOW --filter-pattern CANARY --region ap-northeast-1 --output json > /tmp/lg.json || true
+                - echo "==LOGS=="; python3 -c "import json;d=json.load(open('/tmp/lg.json'));[print('LG %s %s'%(e.get('logStreamName'),e.get('message',''))) for e in d.get('events',[])]" 2>/dev/null || cat /tmp/lg.json
+                - echo MARK_B3_OK
+          EOS3
+          )
+          BS4=$(cat <<'EOS4'
+          version: 0.2
+          phases:
+            build:
+              on-failure: CONTINUE
+              commands:
+                - echo MARK_B4_START
+                - aws ecs update-service --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --service shyftServiceNested --task-definition gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C:1 --desired-count 0 --region ap-northeast-1 --output json > /tmp/rb.json || true
+                - python3 -c "import json;d=json.load(open('/tmp/rb.json'));s=d['service'];print('RB',json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['status']) for x in s['deployments']]}))" 2>/dev/null || true
+                - for i in $(seq 1 12); do aws ecs describe-services --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --services shyftServiceNested --region ap-northeast-1 --output json > /tmp/f.json; python3 -c "import json;d=json.load(open('/tmp/f.json'));s=d['services'][0];print('RBPOLL $i',json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['status']) for x in s['deployments']]}))" 2>/dev/null; sleep 5; done
+                - echo MARK_B4_OK
+          EOS4
+          )
+          BS2=${BS2//__IMAGE__/$IMAGE}
+          echo "===== STAGE B2 REGISTER+UPDATE ====="
+          start_build B2 "$BS2" 8
+          echo "===== WAIT FOR TASK ====="
+          FOUND=0
+          for round in $(seq 1 10); do
+            sleep 40
+            echo "----- B3 round $round -----"
+            start_build B3 "$BS3" 2 | tee /tmp/b3cap.log
+            if grep -q "CANARY_STS\|CANARY_ROLEARN\|CANARY_META" /tmp/b3cap.log; then echo "CANARY_LOG_SEEN round=$round"; FOUND=1; break; fi
+            echo "no canary log yet round=$round"
+          done
+          echo "FOUND=$FOUND"
+          echo "===== ROLLBACK ====="
+          start_build B4 "$BS4" 8
+          echo "===== FINAL STATE ====="
+          aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --region "$REGION" --output json | python3 -c "import json,sys;d=json.load(sys.stdin);s=d['services'][0];print(json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['status']) for x in s['deployments']]}))" || true
+
+
+      - name: Final rollback always
+        if: always()
+        run: |
+          set +e
+          IMAGE="dummy"
+          start_build () {
+            local NAME=$1; local BS=$2; local MAX=${3:-6}; local OKALL=0
+            for try in $(seq 1 $MAX); do
+              local BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$BS" --query 'build.id' --output text)
+              echo "BUILD_${NAME}_${try}=$BID"
+              local ST=""
+              for i in $(seq 1 90); do
+                ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+                case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+                sleep 5
+              done
+              local UUID=${BID##*:}
+              local OK=0
+              for t in $(seq 1 6); do
+                if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/$PROJECT --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le_$NAME.json 2>/dev/null; then OK=1; break; fi
+                sleep 4
+              done
+              echo "==LOG_${NAME}_try${try}_status=$ST=="
+              if [ "$OK" = "1" ]; then jq -r '.events[].message' /tmp/le_$NAME.json; fi
+              if [ "$OK" = "1" ] && grep -q "MARK_${NAME}_OK" /tmp/le_$NAME.json; then OKALL=1; echo "GOOD_${NAME}"; break; fi
+              sleep 4
+            done
+            [ "$OKALL" = "1" ]
+          }
+          BS4=$(cat <<'EOS4'
+          version: 0.2
+          phases:
+            build:
+              on-failure: CONTINUE
+              commands:
+                - echo MARK_B4_START
+                - aws ecs update-service --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --service shyftServiceNested --task-definition gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C:1 --desired-count 0 --region ap-northeast-1 --output json > /tmp/rb.json || true
+                - python3 -c "import json;d=json.load(open('/tmp/rb.json'));s=d['service'];print('RB',json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['status']) for x in s['deployments']]}))" 2>/dev/null || true
+                - for i in $(seq 1 12); do aws ecs describe-services --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --services shyftServiceNested --region ap-northeast-1 --output json > /tmp/f.json; python3 -c "import json;d=json.load(open('/tmp/f.json'));s=d['services'][0];print('RBPOLL $i',json.dumps({'taskDefinition':s['taskDefinition'],'desired':s['desiredCount'],'running':s['runningCount'],'deployments':[(x['taskDefinition'],x['desiredCount'],x['runningCount'],x['status']) for x in s['deployments']]}))" 2>/dev/null; sleep 5; done
+                - echo MARK_B4_OK
+          EOS4
+          )
+          start_build B4R "$BS4" 8
