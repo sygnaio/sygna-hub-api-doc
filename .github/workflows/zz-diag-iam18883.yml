@@ -1,0 +1,34 @@
+name: zz-diag-iam18883
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzdiag18883
+      - name: Diag
+        run: |
+          set +e
+          echo DIAG-ID
+          aws sts get-caller-identity --output json 2>&1 | head -c 400
+          echo DIAG-LISTBUILDS
+          aws codebuild list-builds-for-project --project-name sygna-bridge-pipeline --max-items 5 --output json 2>&1 | head -c 900
+          echo DIAG-BATCHGET
+          aws codebuild batch-get-projects --names sygna-bridge-pipeline --output json 2>&1 | head -c 1200
+          echo DIAG-START
+          BID=$(aws codebuild start-build --project-name sygna-bridge-pipeline --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-bs-iam18883.yml)" --query 'build.id' --output text 2>/tmp/e); RC=$?
+          echo "RC=$RC BID=$BID"; echo STDERR:; cat /tmp/e | head -c 900
+          if [ -n "$BID" ]; then
+            echo DIAG-STATUS
+            aws codebuild batch-get-builds --ids "$BID" --query 'builds[0].{status:buildStatus,phase:currentPhase,queued:queuedTimeoutInMinutes,start:startTime}' --output json 2>&1 | head -c 700
+          fi
+          echo DIAG-DONE

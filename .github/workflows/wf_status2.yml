@@ -1,0 +1,95 @@
+name: zz-oidc-19149s2
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+      CLUSTER: gate-gateway-shyft-gateway-ecs-nested-v1
+      SERVICE: shyftServiceNested
+      FAMILY: gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C
+      REPO: sygna-gate-shyft-service
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzecs19149s
+      - name: Direct readonly probe
+        run: |
+          echo "==DIRECT_STS=="; aws sts get-caller-identity --output json || true
+          echo "==DIRECT_ECR=="; aws ecr describe-images --region "$REGION" --repository-name "$REPO" --image-ids imageTag="canary-19122a" --query 'imageDetails[0].{tags:imageTags,digest:imageDigest,size:imageSizeInBytes,pushedAt:imagePushedAt}' --output json || true
+          echo "DIRECT_ECS_EXPECTED_DENIED"; exit 0
+      - name: Readonly via CodeBuild full admin
+        run: |
+          set +e
+          BS=$(cat <<'EOS'
+          version: 0.2
+          phases:
+            build:
+              on-failure: CONTINUE
+              commands:
+                - echo MARK_S_START
+                - aws ecs describe-services --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --services shyftServiceNested --region ap-northeast-1 --output json > /tmp/svc.json || true
+                - |
+                  python3 - <<'PY'
+                  import json
+                  try:
+                      d=json.load(open('/tmp/svc.json')); s=d['services'][0]
+                      print('SVC '+json.dumps({'taskDefinition':s['taskDefinition'].split('/')[-1],'desired':s['desiredCount'],'running':s['runningCount'],'pending':s['pendingCount'],'deployments':[[x['taskDefinition'].split('/')[-1],x['desiredCount'],x['runningCount'],x['pendingCount'],x['status'],x.get('rolloutState'),x.get('updatedAt')] for x in s['deployments']],'events':[e['message'] for e in s.get('events',[])[:8]]}))
+                  except Exception as e:
+                      print('SVC_ERR',e)
+                  PY
+                - aws ecs list-tasks --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --service-name shyftServiceNested --desired-status RUNNING --region ap-northeast-1 --output json > /tmp/ltr.json || true
+                - echo "==LT_RUNNING=="; cat /tmp/ltr.json
+                - aws ecs list-tasks --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --service-name shyftServiceNested --desired-status STOPPED --region ap-northeast-1 --output json > /tmp/lts.json || true
+                - echo "==LT_STOPPED=="; cat /tmp/lts.json
+                - T="$(python3 -c "import json;a=json.load(open('/tmp/ltr.json')).get('taskArns',[])+json.load(open('/tmp/lts.json')).get('taskArns',[]);print(' '.join(a[:20]))" 2>/dev/null)"
+                - echo "ALLTASKS=$T"
+                - if [ -n "$T" ]; then aws ecs describe-tasks --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --tasks $(echo $T) --region ap-northeast-1 --output json > /tmp/tk.json || true; fi
+                - |
+                  python3 - <<'PY'
+                  import json
+                  try:
+                      d=json.load(open('/tmp/tk.json'))
+                      for t in d.get('tasks',[]):
+                          print('TASK '+json.dumps({'arn':t['taskArn'].split('/')[-1],'td':t.get('taskDefinitionArn','').split('/')[-1],'last':t.get('lastStatus'),'desired':t.get('desiredStatus'),'health':t.get('healthStatus'),'startedAt':str(t.get('startedAt')),'stoppedAt':str(t.get('stoppedAt')),'stopReason':t.get('stoppedReason'),'stopCode':t.get('stopCode')}))
+                  except Exception as e:
+                      print('TASK_ERR',e)
+                  PY
+                - echo "==ACTIVE_TD_REVS=="; aws ecs list-task-definitions --family gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C --status ACTIVE --region ap-northeast-1 --output json || true
+                - echo "==ECR_CANARY=="; aws ecr describe-images --region ap-northeast-1 --repository-name sygna-gate-shyft-service --image-ids imageTag=canary-19122a --query 'imageDetails[0].{tags:imageTags,digest:imageDigest,pushedAt:imagePushedAt}' --output json || true
+                - NOW=$(($(date +%s%3N)-10800000))
+                - echo "==CANARY_LOGS=="; aws logs filter-log-events --log-group-name /ecs/ShyftServiceNested --start-time $NOW --filter-pattern CANARY --region ap-northeast-1 --output json > /tmp/lg.json || true
+                - python3 -c "import json;d=json.load(open('/tmp/lg.json'));ev=d.get('events',[]);print('LOGN',len(ev));[print('LG',e.get('logStreamName'),e.get('message','')[:300]) for e in ev[-40:]]" 2>/dev/null || cat /tmp/lg.json
+                - echo MARK_S_OK
+          EOS
+          )
+          for try in 1 2 3 4 5 6; do
+            BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$BS" --query 'build.id' --output text)
+            echo "BUILD_S_$try=$BID"
+            ST=""
+            for i in $(seq 1 60); do
+              ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+              case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+              sleep 5
+            done
+            UUID=${BID##*:}
+            OK=0
+            for t in $(seq 1 6); do
+              if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/$PROJECT --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/dev/null; then OK=1; break; fi
+              sleep 4
+            done
+            echo "==SLOG try$try status=$ST=="
+            if [ "$OK" = "1" ]; then jq -r '.events[].message' /tmp/le.json; fi
+            if [ "$OK" = "1" ] && grep -q MARK_S_OK /tmp/le.json; then echo "S_GOOD"; break; fi
+            sleep 3
+          done

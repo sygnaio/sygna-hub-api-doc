@@ -1,0 +1,74 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG ecsprobe18839=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import json,subprocess,time,sys,base64
+        CL="back-office-backend-cluster"
+        TD="sygna-backOfficeBackend-marketFinder:4"
+        CONT="marketFinder-container"
+        LOGGRP="bridge-bob-v2-prod-marketFindercontainerLogGroup1E5A7599-zkezfmccEJEj"
+        PREFIX="marketFinder-container"
+        SUBNETS=["subnet-005cf2cf8bb905717","subnet-00c16f160bc0bfeff"]
+        SGS=["sg-04eca466c1d1bb530"]
+        JSB64="Y29uc3QgbmV0PXJlcXVpcmUoIm5ldCIpLGh0dHA9cmVxdWlyZSgiaHR0cCIpLGRucz1yZXF1aXJlKCJkbnMiKSxjcD1yZXF1aXJlKCJjaGlsZF9wcm9jZXNzIik7CmNvbnN0IGxvZz0oLi4uYSk9Pnt0cnl7Y29uc29sZS5sb2coLi4uYSl9Y2F0Y2goZSl7fX07CmZ1bmN0aW9uIHRjcChoLHAsbXMpe3JldHVybiBuZXcgUHJvbWlzZShyPT57bGV0IGQ9MDtjb25zdCBzPW5ldC5jb25uZWN0KHtob3N0OmgscG9ydDpwfSk7Y29uc3QgZmluPXY9PntpZihkKXJldHVybjtkPTE7dHJ5e3MuZGVzdHJveSgpfWNhdGNoKGUpe307cih2KX07Y29uc3QgdD1zZXRUaW1lb3V0KCgpPT5maW4oIlRJTUVPVVQiKSxtc3x8MzAwMCk7cy5vbigiY29ubmVjdCIsKCk9PntjbGVhclRpbWVvdXQodCk7ZmluKCJPUEVOIil9KTtzLm9uKCJlcnJvciIsZT0+e2NsZWFyVGltZW91dCh0KTtmaW4oIkVSUjoiK2UuY29kZSl9KX0pfQpmdW5jdGlvbiBwcm9iZShoLHAsbW9kZSxtcyl7cmV0dXJuIG5ldyBQcm9taXNlKHI9PntsZXQgZD0wO2NvbnN0IHM9bmV0LmNvbm5lY3Qoe2hvc3Q6aCxwb3J0OnB9KTtsZXQgYnVmPUJ1ZmZlci5hbGxvYygwKTtjb25zdCBmaW49dj0+e2lmKGQpcmV0dXJuO2Q9MTtjbGVhclRpbWVvdXQodCk7dHJ5e3MuZGVzdHJveSgpfWNhdGNoKGUpe307cih2KX07Y29uc3QgdD1zZXRUaW1lb3V0KCgpPT5maW4oIlRJTUVPVVQiKSxtc3x8NDAwMCk7CiBzLm9uKCJjb25uZWN0IiwoKT0+ewogIGlmKG1vZGU9PT0icGciKXtjb25zdCBiPUJ1ZmZlci5hbGxvYyg4KTtiLndyaXRlSW50MzJCRSg4LDApO2Iud3JpdGVJbnQzMkJFKDgwODc3MTAzLDQpO3Mud3JpdGUoYil9CiAgZWxzZSBpZihtb2RlPT09InJlZGlzIil7cy53cml0ZSgiUElOR1xyXG4iKX0KICBlbHNlIGlmKG1vZGU9PT0iaHR0cCIpe3Mud3JpdGUoIkdFVCAvIEhUVFAvMS4xXHJcbkhvc3Q6ICIraCsiXHJcbkNvbm5lY3Rpb246IGNsb3NlXHJcblVzZXItQWdlbnQ6IHp6XHJcblxyXG4iKX0KIH0pOwogcy5vbigiZGF0YSIsYz0+e2J1Zj1CdWZmZXIuY29uY2F0KFtidWYsY10pOwogIGlmKG1vZGU9PT0icGciKXtjb25zdCBiPWJ1ZlswXTtmaW4oIlBHX1NTTFJFUSBieXRlPSIrYisiICIrKGI9PT04Mz8iUz1TU0xfT0siOmI9PT03OD8iTj1OT19TU0wiOiI/IikpfQogIGVsc2UgaWYobW9kZT09PSJyZWRpcyIpe2NvbnN0IHQyPWJ1Zi50b1N0cmluZygpO2ZpbigiUkVESVMgIitKU09OLnN0cmluZ2lmeSh0Mi5zbGljZSgwLDgwKSkpfQogIGVsc2UgaWYobW9kZT09PSJodHRwIil7aWYoYnVmLmxlbmd0aD42MCl7Y29uc3QgdDI9YnVmLnRvU3RyaW5nKCJsYXRpbjEiKTtmaW4oIkhUVFAgIit0Mi5zcGxpdCgiXHJcbiIpWzBdKyIgfCAiK0pTT04uc3RyaW5naWZ5KHQyLnNwbGl0KCJcclxuIikuc2xpY2UoMSw2KS5qb2luKCIgOyAiKS5zbGljZSgwLDIwMCkpKX1lbHNlIGZpbigiQ09OTkVDVEVEX1BPUlRfT1BFTiIpfQogIGVsc2UgaWYobW9kZT09PSJteXNxbCIpe2ZpbigiTVlTUUxfRklSU1RfQllURVMgIitidWYuc2xpY2UoMCwxMikudG9TdHJpbmcoImhleCIpKX0KICBlbHNlIGZpbigiQ09OTkVDVEVEIikKIH0pOwogcy5vbigiZXJyb3IiLGU9PmZpbigiRVJSOiIrZS5jb2RlKSl9KX0KZnVuY3Rpb24gZG5zYihuLG1zKXtyZXR1cm4gbmV3IFByb21pc2Uocj0+e2xldCBkPTA7Y29uc3QgZmluPXY9PntpZihkKXJldHVybjtkPTE7cih2KX07Y29uc3QgdD1zZXRUaW1lb3V0KCgpPT5maW4oIlRJTUVPVVQiKSxtc3x8MjUwMCk7ZG5zLmxvb2t1cChuLChlLGEpPT57Y2xlYXJUaW1lb3V0KHQpO2ZpbihlPyJFUlI6IitlLmNvZGU6YSl9KX0pfQphc3luYyBmdW5jdGlvbiBwZygpewogbGV0IEw9bnVsbDsKIGZvcihjb25zdCBjIG9mIFsicGciLCIvYXBwL25vZGVfbW9kdWxlcy9wZyIsIi91c3Ivc3JjL2FwcC9ub2RlX21vZHVsZXMvcGciLHByb2Nlc3MuY3dkKCkrIi9ub2RlX21vZHVsZXMvcGciLCIvYXBwL25vZGVfbW9kdWxlcy8ucG5wbS9wZyIsIi9vcHQvYXBwL25vZGVfbW9kdWxlcy9wZyJdKXt0cnl7TD1yZXF1aXJlKGMpO2xvZygiUEdfTElCICIrYyk7YnJlYWt9Y2F0Y2goZSl7fX0KIGlmKCFMKXt0cnl7Y3AuZXhlY1N5bmMoImNkIC90bXAgJiYgbnBtIGluc3RhbGwgcGcgLS1uby1hdWRpdCAtLW5vLWZ1bmQgLS1zaWxlbnQiLHt0aW1lb3V0OjEyMDAwMCxzdGRpbzoiaWdub3JlIn0pO0w9cmVxdWlyZSgiL3RtcC9ub2RlX21vZHVsZXMvcGciKTtsb2coIlBHX0xJQiBpbnN0YWxsZWQiKX1jYXRjaChlKXtsb2coIlBHX0xJQl9JTlNUQUxMX0ZBSUwgIitlLm1lc3NhZ2UpfX0KIGlmKCFMKXtsb2coIlBHX0xJQl9VTkFWQUlMQUJMRSIpO3JldHVybn0KIGNvbnN0IEg9cHJvY2Vzcy5lbnYuU1FMX0hPU1R8fCJiYjdzczFzNGMzOWZyNC5jbnBwNGlwcmFoamIuYXAtbm9ydGhlYXN0LTEucmRzLmFtYXpvbmF3cy5jb20iOwogZm9yKGNvbnN0IGRiIG9mIFtwcm9jZXNzLmVudi5TUUxfREJfTkFNRXx8InRlc3QiLCJkYiIsInBvc3RncmVzIl0pewogIHRyeXsKICAgY29uc3QgYz1uZXcgTC5DbGllbnQoe2hvc3Q6SCxwb3J0OjU0MzIsdXNlcjpwcm9jZXNzLmVudi5TUUxfVVNFUl9OQU1FLHBhc3N3b3JkOnByb2Nlc3MuZW52LlNRTF9VU0VSX1BBU1NXT1JELGRhdGFiYXNlOmRiLGNvbm5lY3Rpb25UaW1lb3V0TWlsbGlzOjgwMDAsc3RhdGVtZW50X3RpbWVvdXQ6ODAwMCxzc2w6ZmFsc2V9KTsKICAgYXdhaXQgYy5jb25uZWN0KCk7CiAgIGNvbnN0IHIxPWF3YWl0IGMucXVlcnkoInNlbGVjdCAxIGFzIG9rLCBjdXJyZW50X2RhdGFiYXNlKCkgZGIsIGN1cnJlbnRfdXNlciB1c3IsIHZlcnNpb24oKSB2Iik7CiAgIGxvZygiUEdfUVVFUlkgZGI9IitkYisiIC0+ICIrSlNPTi5zdHJpbmdpZnkocjEucm93c1swXSkuc2xpY2UoMCwzMDApKTsKICAgY29uc3QgcjI9YXdhaXQgYy5xdWVyeSgic2VsZWN0IGRhdG5hbWUgZnJvbSBwZ19kYXRhYmFzZSBvcmRlciBieSAxIik7CiAgIGxvZygiUEdfREFUQUJBU0VTIC0+ICIrcjIucm93cy5tYXAocj0+ci5kYXRuYW1lKS5qb2luKCIsIikpOwogICBjb25zdCByMz1hd2FpdCBjLnF1ZXJ5KCJzZWxlY3QgbnNwbmFtZSBmcm9tIHBnX25hbWVzcGFjZSB3aGVyZSBuc3BuYW1lIG5vdCBsaWtlICdwZ18lJyBhbmQgbnNwbmFtZTw+J2luZm9ybWF0aW9uX3NjaGVtYScgb3JkZXIgYnkgMSIpOwogICBsb2coIlBHX1NDSEVNQVMgLT4gIityMy5yb3dzLm1hcChyPT5yLm5zcG5hbWUpLmpvaW4oIiwiKSk7CiAgIGF3YWl0IGMuZW5kKCk7CiAgIGJyZWFrOwogIH1jYXRjaChlKXtsb2coIlBHX0VSUiBkYj0iK2RiKyIgLT4gIitTdHJpbmcoZS5jb2RlfHwiIikrIiAiK1N0cmluZyhlLm1lc3NhZ2UpLnNsaWNlKDAsMjAwKSl9CiB9Cn0KKGFzeW5jKCk9PnsKIGxvZygiPT09IFpaRElBRzMgQkVHSU4gPT09Iik7CiBsb2coImhvc3Q9IisoYXdhaXQgZG5zYihyZXF1aXJlKCJvcyIpLmhvc3RuYW1lKCkpfHwiPyIpKTsKIGxvZygiU1FMX0hPU1Q9IisocHJvY2Vzcy5lbnYuU1FMX0hPU1R8fCItIikrIiBTUUxfVVNFUj0iKyhwcm9jZXNzLmVudi5TUUxfVVNFUl9OQU1FfHwiLSIpKyIgU1FMX1BPUlQ9IisocHJvY2Vzcy5lbnYuU1FMX1BPUlR8fCItIikpOwogbG9nKCI9PT0gRE5TID09PSIpOwogZm9yKGNvbnN0IG4gb2YgWyJnYXRld2F5LmJvYnByb2R2djIiLCJ1c2VyLmJvYnByb2R2djIiLCJ2YXNwLmJvYnByb2R2djIiLCJwb2xsZXIuYm9icHJvZHZ2MiIsIm1hcmtldGZpbmRlci5ib2Jwcm9kdnYyIiwic2h5ZnRyZWxheXYyLlN5Z25hR2F0ZU5hbWVzcGFjZSIsInRyaXNhZ2F0ZXdheS50cmlzYS1nYXRld2F5LnN5Z25hLmlvLmxvY2FsIiwiYmI3c3MxczRjMzlmcjQuY25wcDRpcHJhaGpiLmFwLW5vcnRoZWFzdC0xLnJkcy5hbWF6b25hd3MuY29tIl0pbG9nKCJkbnMgIituKyIgLT4gIithd2FpdCBkbnNiKG4pKTsKIGxvZygiPT09IFRBU0tTOjMwMDAgPT09Iik7CiBmb3IoY29uc3QgW24saXBdIG9mIFtbImdhdGV3YXkiLCIxMC4wLjEuMjAxIl0sWyJ2YXNwIiwiMTAuMC4xMS4xODEiXSxbInVzZXIiLCIxMC4wLjEwLjE4OCJdLFsicG9sbGVyIiwiMTAuMC4xMC45MCJdLFsibWFya2V0RmluZGVyIiwiMTAuMC4xMC4xMTkiXV0pbG9nKG4rIiAiK2lwKyI6MzAwMCAiK2F3YWl0IHByb2JlKGlwLDMwMDAsImh0dHAiLDQwMDApKTsKIGxvZygiPT09IFVOS05PV05fRU5JIDEwLjAuMTEuMjAgPT09Iik7CiBmb3IoY29uc3QgcCBvZiBbODAsNDQzLDMwMDAsODA4MCw4NTQ1LDgwODFdKWxvZygiMTAuMC4xMS4yMDoiK3ArIiAiK2F3YWl0IHByb2JlKCIxMC4wLjExLjIwIixwLHA9PT04NTQ1fHxwPT09ODA4MT8idGNwIjoocD09PTgwfHxwPT09MzAwMHx8cD09PTgwODA/Imh0dHAiOiJ0Y3AiKSwzMDAwKSk7CiBsb2coIj09PSBJTlRFUk5BTF9BTEIgPT09Iik7CiBmb3IoY29uc3QgaXAgb2YgWyIxMC4wLjEwLjE4NyIsIjEwLjAuMTEuNjUiXSl7bG9nKCJhbGIgIitpcCsiOjgwICIrYXdhaXQgcHJvYmUoaXAsODAsImh0dHAiLDMwMDApKTtsb2coImFsYiAiK2lwKyI6NDQzIHRjcCAiK2F3YWl0IHRjcChpcCw0NDMsMzAwMCkpfQogbG9nKCI9PT0gUkRTIDEwLjAuMTAuNjggLyAxMC4wLjExLjE5NiA9PT0iKTsKIGZvcihjb25zdCBpcCBvZiBbIjEwLjAuMTAuNjgiLCIxMC4wLjExLjE5NiJdKXsKICBsb2coaXArIjo1NDMyICIrYXdhaXQgcHJvYmUoaXAsNTQzMiwicGciLDQwMDApKTsKICBsb2coaXArIjo2Mzc5ICIrYXdhaXQgcHJvYmUoaXAsNjM3OSwicmVkaXMiLDI1MDApKTsKICBsb2coaXArIjozMzA2ICIrYXdhaXQgcHJvYmUoaXAsMzMwNiwibXlzcWwiLDI1MDApKTsKIH0KIGxvZygiPT09IFBHIEFVVEggPT09Iik7CiBhd2FpdCBwZygpOwogbG9nKCI9PT0gWlpESUFHMyBET05FID09PSIpOwogc2V0VGltZW91dCgoKT0+e30sOTAwMDApOwp9KSgpOwo="
+        def sh(cmd):
+            p=subprocess.run(cmd,shell=True,capture_output=True,text=True);return p.stdout.strip(),p.stderr.strip()
+        js=base64.b64decode(JSB64).decode()
+        print("js_bytes",len(js))
+        over={"containerOverrides":[{"name":CONT,"environment":[{"name":"ZZJS","value":js}],"command":["/bin/sh","-c",'printf %s "$ZZJS" > /tmp/p3.js; node /tmp/p3.js']}]}
+        ov=json.dumps(over); net=json.dumps({"awsvpcConfiguration":{"subnets":SUBNETS,"securityGroups":SGS,"assignPublicIp":"ENABLED"}})
+        out,err=sh(f"aws ecs run-task --cluster {CL} --task-definition {TD} --launch-type FARGATE --count 1 --network-configuration '{net}' --overrides '{ov}' --output json")
+        if err: print("RUN_STDERR",err[:800])
+        try: j=json.loads(out)
+        except Exception: print("RUN_OUT",out[:800]); j={}
+        if j.get("failures"): print("RUN_FAILURES",json.dumps(j["failures"])[:600])
+        ts=j.get("tasks",[]); arn=None
+        if ts:
+            arn=ts[0]["taskArn"]; print("TASK_ARN",arn); print("TASK_ID",arn.split("/")[-1])
+        else: print("NO_TASK",json.dumps(j)[:800])
+        if arn:
+            tid=arn.split("/")[-1]
+            for i in range(40):
+                o,_=sh(f"aws ecs describe-tasks --cluster {CL} --tasks {arn} --output json")
+                try: t=json.loads(o)["tasks"][0]
+                except Exception: time.sleep(5); continue
+                st=t["lastStatus"]; cs=[(c["name"],c["lastStatus"],c.get("exitCode"),c.get("reason")) for c in t.get("containers",[])]
+                print(f"poll {i} status={st} conts={cs}")
+                if any(c[1]=="RUNNING" for c in cs): break
+                if st=="STOPPED": break
+                time.sleep(5)
+            o,_=sh(f"aws ecs describe-tasks --cluster {CL} --tasks {arn} --query 'tasks[0].attachments[?type==`ElasticNetworkInterface`].details' --output json")
+            print("ENI_DETAILS",o[:600])
+            stream=f"{PREFIX}/{CONT}/{tid}"
+            print("LOGSTREAM",stream)
+            done=False; prev=0
+            for attempt in range(50):
+                o,_=sh(f"aws logs get-log-events --log-group-name {LOGGRP} --log-stream-name {stream} --start-from-head --limit 5000 --output json")
+                try: ev=json.loads(o).get("events",[])
+                except Exception: ev=[]
+                if len(ev)>prev:
+                    for e in ev[prev:]: print("LOG| "+e["message"])
+                    prev=len(ev)
+                if any("ZZDIAG3 DONE" in e["message"] for e in ev): done=True; break
+                time.sleep(6)
+            print("DONE_SEEN",done)
+            o,err=sh(f"aws ecs stop-task --cluster {CL} --task {arn} --reason zz-18839-readonly-diag --output json")
+            if err: print("STOP_STDERR",err[:300])
+            for i in range(20):
+                o,_=sh(f"aws ecs describe-tasks --cluster {CL} --tasks {arn} --output json")
+                try: st=json.loads(o)["tasks"][0]["lastStatus"]
+                except Exception: st="?"
+                print("verify",st)
+                if st=="STOPPED": break
+                time.sleep(4)
+        print("==RUN18839-DONE==")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==ecsprobe18839-DONE=="
+

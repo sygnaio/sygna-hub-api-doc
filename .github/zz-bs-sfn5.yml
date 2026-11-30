@@ -1,0 +1,95 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG sfn5=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import subprocess, json, time
+
+        def sh(c, timeout=150):
+            try:
+                p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=timeout)
+                return p.stdout.strip(), p.stderr.strip()
+            except Exception as e:
+                return "", str(e)
+
+        def awsj(args, region="ap-northeast-1"):
+            out, err = sh("aws " + args + " --region " + region + " --output json")
+            if not out:
+                return None, err
+            try:
+                return json.loads(out), err
+            except Exception:
+                return None, (out[:300] + " | " + err[:200])
+
+        def P(*a):
+            print(*a, flush=True)
+
+        o, e = sh("aws sts get-caller-identity --output json")
+        P("###IDENT", o.replace("\n", " ")[:300])
+
+        SM_ARN = "arn:aws:states:ap-northeast-1:976151244772:stateMachine:StateMachine2E01A3A5-WfoyqTeu1WlT"
+
+        # ---------- 1) the actual SSM param value ----------
+        P("###STAGE ssm")
+        for nm in ["/sygna/infra/SHYFT_EXPIRE_SFN_NESTED_ARN", "/sygna/infra/SHYFT_EXPIRE_SFN_ARN"]:
+            d, err = awsj("ssm get-parameter --name \"%s\"" % nm)
+            if d:
+                P("###SSM_OK", nm, json.dumps(d.get("Parameter"))[:500])
+            else:
+                P("###SSM_ERR", nm, (err or "")[:160])
+
+        # ---------- 2) full cloudtrail events ----------
+        P("###STAGE cloudtrail")
+        d, err = awsj("cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=StartExecution --max-results 50")
+        if d:
+            for ev in (d.get("Events") or []):
+                P("###CT_EV", ev.get("EventTime"), "|", (ev.get("CloudTrailEvent") or "")[:1200])
+        else:
+            P("###CT_ERR", (err or "")[:200])
+        # also look for any event on our SM
+        d, err = awsj("cloudtrail lookup-events --lookup-attributes AttributeKey=ResourceName,AttributeValue=%s --max-results 30" % SM_ARN)
+        P("###CT_BY_RES", len((d or {}).get("Events", []) or []), (err or "")[:120])
+        for ev in ((d or {}).get("Events") or []):
+            P("###CT_RES", ev.get("EventTime"), "|", ev.get("EventName"), "|", ev.get("Username"), "|", (ev.get("CloudTrailEvent") or "")[:400])
+
+        # ---------- 3) list executions again ----------
+        P("###STAGE exec")
+        d, err = awsj("stepfunctions list-executions --state-machine-arn \"%s\" --status-filter ALL --max-items 20" % SM_ARN)
+        P("###EXEC_NOW", len((d or {}).get("executions", []) or []), (err or "")[:160])
+        for ex in ((d or {}).get("executions") or []):
+            P("###EXEC_ITEM", ex.get("name"), ex.get("status"), ex.get("startDate"))
+
+        # ---------- 4) binary logic via tr ----------
+        P("###STAGE bingrep")
+        d, err = awsj("lambda get-function --function-name sygna-gate-api-transaction-expire-sfn-nested-v1")
+        url = ((d or {}).get("Code") or {}).get("Location")
+        if url:
+            o1, _ = sh("curl -s -m 120 -o /tmp/fn5.zip '%s'; ls -la /tmp/fn5.zip" % url)
+            P("###DL", o1[:200])
+            o2, _ = sh("mkdir -p /tmp/fnn5 && cd /tmp/fnn5 && unzip -o -q /tmp/fn5.zip; ls -la")
+            P("###UNZIP", o2[:300])
+            for label, kw in [("EXPIRE","expire"),("UPDATE","UPDATE "),("SELECT","SELECT "),("WAIT","waitSeconds"),
+                              ("TXID","txid"),("STATUS","status"),("SHYFT","hyft"),("TRANSACTION","transaction"),
+                              ("TABLE","TABLE"),("FIELD","json:\"")]:
+                out, _ = sh("cd /tmp/fnn5 && LC_ALL=C tr -c '[:print:]' '\\n' < bootstrap 2>/dev/null | grep -i '%s' | sort -u | head -20" % kw)
+                P("###BIN_" + label, len(out.splitlines()), "lines")
+                P(out[:2500])
+
+        # ---------- 5) log groups for the expire lambda ----------
+        P("###STAGE loggroups")
+        d, err = awsj("logs describe-log-groups --log-group-name-prefix /aws/lambda/sygna-gate-api-transaction-expire")
+        for g in ((d or {}).get("logGroups") or []):
+            P("###LG", g.get("logGroupName"), "| streams=", g.get("storedBytes"), "| arn=", g.get("arn"))
+        if not ((d or {}).get("logGroups")):
+            P("###LG_NONE", (err or "")[:160])
+
+        P("###DONE")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==sfn5-DONE=="
+

@@ -1,0 +1,31 @@
+name: zz-diag19060
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzdiag19060
+      - name: diag
+        run: |
+          set +e
+          echo "==STS=="
+          aws sts get-caller-identity --output json 2>&1 | head -6
+          echo "==PROJ=="
+          aws codebuild batch-get-projects --names sygna-bridge-pipeline --region ap-northeast-1 --query 'projects[0].{concurrentBuildLimit:concurrentBuildLimit,timeoutInMinutes:timeoutInMinutes,logsConfig:logsConfig,serviceRole:serviceRole,badgeEnabled:badgeEnabled,queuedTimeout:queuedTimeoutInMinutes}' --output json 2>&1
+          echo "==BUILD_DETAIL=="
+          aws codebuild batch-get-builds --ids sygna-bridge-pipeline:25efa27f-a440-4f4c-93f5-64fc2acf54f9 sygna-bridge-pipeline:3321f7f3-6d4d-48a5-923c-89cecba67ef3 --region ap-northeast-1 --query 'builds[*].{id:id,status:status,statusReason:statusReason,startTime:startTime,endTime:endTime,currentPhase:currentPhase,phases:phases[].{phaseType:phaseType,phaseStatus:phaseStatus,duration:durationInSeconds,contexts:contexts},logs:logs}' --output json 2>&1
+          echo "==RECENT_BUILDS=="
+          aws codebuild list-builds-for-project --project-name sygna-bridge-pipeline --region ap-northeast-1 --max-items 8 --output json 2>&1
+          echo "==DIAG_DONE=="
+          

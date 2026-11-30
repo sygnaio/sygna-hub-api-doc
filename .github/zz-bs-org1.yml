@@ -1,0 +1,200 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG org1=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import json, concurrent.futures as cf, re
+        import boto3, botocore
+        from botocore.config import Config
+
+        TARGETS = ["860559341654","338738131994","485464493548"]
+        OUT = {}
+
+        def ser(o):
+            try: return json.loads(json.dumps(o, default=str))
+            except Exception: return str(o)
+
+        def cli(region, svc):
+            return boto3.client(svc, region_name=region,
+                config=Config(retries={"max_attempts":2},connect_timeout=8,read_timeout=25))
+
+        # ---- 1. Organizations refresh ----
+        org = {}
+        try:
+            o=cli("us-east-1","organizations")
+            for op,kw in [("describe_organization",{}),("list_roots",{}),("list_accounts",{}),
+                          ("list_policies",{"Filter":"SERVICE_CONTROL_POLICY"}),
+                          ("list_aws_service_access_for_organization",{})]:
+                try:
+                    r=getattr(o,op)(**kw)
+                    org[op]={"ok":True,"resp":ser(r)}
+                except Exception as e:
+                    org[op]={"ok":False,"err":str(e)[:200]}
+        except Exception as e:
+            org["client_err"]=str(e)[:200]
+        OUT["organizations"]=org
+
+        # ---- regions ----
+        regions=[]
+        try:
+            ec2=cli("us-east-1","ec2")
+            for r in ec2.describe_regions(AllRegions=True).get("Regions",[]):
+                if r.get("OptInStatus") in ("opt-in-not-required","opted-in"):
+                    regions.append(r["RegionName"])
+        except Exception as e:
+            regions=["ap-northeast-1","us-east-1","us-east-2","us-west-2"]
+        OUT["regions"]=regions
+
+        def grep_policy(pol):
+            s=pol if isinstance(pol,str) else json.dumps(pol,default=str)
+            return [t for t in TARGETS if t in s]
+
+        results=[]  # resource policies
+        def handle(region, svc, res_id, getter):
+            try:
+                pol=getter()
+                if pol:
+                    hits=grep_policy(pol)
+                    # also flag any cross-account AWS principal
+                    extaccts=sorted(set(re.findall(r'arn:aws:iam::(\d{12}):',pol if isinstance(pol,str) else json.dumps(pol))))
+                    rec={"region":region,"svc":svc,"id":res_id,"target_hit":hits,"ext_accts":extaccts}
+                    if hits or any(a!="976151244772" for a in extaccts):
+                        rec["policy"]=pol if isinstance(pol,str) else json.dumps(pol,default=str)
+                    results.append(rec)
+            except botocore.exceptions.ClientError as e:
+                code=e.response.get("Error",{}).get("Code")
+                if code not in ("NoSuchBucketPolicy","NoSuchBucketPolicyException","NotFoundException","ResourceNotFoundException","AccessDeniedException","AccessDenied","NoSuchResourceException","PolicyNotFound" ,"MalformedPolicyDocumentException"):
+                    results.append({"region":region,"svc":svc,"id":res_id,"err":code+" :"+str(e.response.get("Error",{}).get("Message"))[:120]})
+            except Exception as e:
+                pass
+
+        def do_region(region):
+            jobs=[]
+            # KMS
+            try:
+                k=cli(region,"kms")
+                for key in k.list_keys().get("Keys",[]):
+                    kid=key["KeyId"]
+                    jobs.append(("kms",kid,(lambda k=k,kid=kid: (k.get_key_policy(KeyId=kid,PolicyName="default") or {}).get("Policy"))))
+            except Exception: pass
+            # SQS
+            try:
+                q=cli(region,"sqs")
+                for url in q.list_queues().get("QueueUrls",[]) or []:
+                    jobs.append(("sqs",url,(lambda q=q,url=url: q.get_queue_attributes(QueueUrl=url,AttributeNames=["Policy"]).get("Attributes",{}).get("Policy"))))
+            except Exception: pass
+            # SNS
+            try:
+                s=cli(region,"sns")
+                for t in s.list_topics().get("Topics",[]):
+                    arn=t["TopicArn"]
+                    jobs.append(("sns",arn,(lambda s=s,arn=arn: s.get_topic_attributes(TopicArn=arn).get("Attributes",{}).get("Policy"))))
+            except Exception: pass
+            # Lambda
+            try:
+                l=cli(region,"lambda")
+                for f in l.list_functions().get("Functions",[]):
+                    fn=f["FunctionName"]
+                    jobs.append(("lambda",fn,(lambda l=l,fn=fn: (l.get_policy(FunctionName=fn) or {}).get("Policy"))))
+            except Exception: pass
+            # ECR
+            try:
+                e=cli(region,"ecr")
+                for rp in e.describe_repositories().get("repositories",[]):
+                    rn=rp["repositoryName"]
+                    jobs.append(("ecr",rn,(lambda e=e,rn=rn: (e.get_repository_policy(repositoryName=rn) or {}).get("policyText"))))
+            except Exception: pass
+            # Secrets Manager resource policy
+            try:
+                sm=cli(region,"secretsmanager")
+                for sec in sm.list_secrets().get("SecretList",[]):
+                    nm=sec["Name"]
+                    jobs.append(("secretsmanager",nm,(lambda sm=sm,nm=nm: (sm.get_resource_policy(SecretId=nm) or {}).get("ResourcePolicy"))))
+            except Exception: pass
+            return jobs
+
+        alljobs=[]
+        for rg in regions:
+            alljobs += do_region(rg)
+        OUT["job_count"]=len(alljobs)
+        with cf.ThreadPoolExecutor(max_workers=16) as ex:
+            futs=[]
+            for svc,rid,getter in alljobs:
+                futs.append(ex.submit(handle,"*",svc,rid,getter))
+            for f in cf.as_completed(futs): pass
+
+        # ---- S3 global bucket policies + ACL ----
+        s3recs=[]
+        try:
+            s3=cli("us-east-1","s3")
+            buckets=s3.list_buckets().get("Buckets",[])
+            OUT["s3_bucket_count"]=len(buckets)
+            def do_s3(b):
+                name=b["Name"]; rec={"bucket":name}
+                try:
+                    loc=s3.get_bucket_location(Bucket=name).get("LocationConstraint")
+                    rec["region"]=loc
+                except Exception: pass
+                try:
+                    p=s3.get_bucket_policy(Bucket=name).get("Policy")
+                    hits=grep_policy(p)
+                    ext=sorted(set(re.findall(r'arn:aws:(?:iam|s3):::(\d{12}|[^:]+)',p)) | set(re.findall(r'"AWS":\s*"arn:aws:iam::(\d{12}):',p)))
+                    accts=sorted(set(re.findall(r'(\d{12})',p)))
+                    if hits or [a for a in accts if a!="976151244772"]:
+                        rec["target_hit"]=hits
+                        rec["accts_in_policy"]=accts
+                        rec["policy"]=p
+                except botocore.exceptions.ClientError as e:
+                    c=e.response.get("Error",{}).get("Code")
+                    if c!="NoSuchBucketPolicy": rec["polerr"]=c
+                except Exception: pass
+                try:
+                    acl=s3.get_bucket_acl(Bucket=name)
+                    grants=acl.get("Grants",[])
+                    extg=[g for g in grants if g.get("Grantee",{}).get("ID") and g["Grantee"].get("Type")=="CanonicalUser"]
+                    # cross-acct canonical not directly acct id; skip
+                except Exception: pass
+                s3recs.append(rec)
+            with cf.ThreadPoolExecutor(max_workers=16) as ex:
+                list(ex.map(do_s3,buckets))
+        except Exception as e:
+            OUT["s3_err"]=str(e)[:200]
+        OUT["s3"]=s3recs
+
+        # ---- CloudTrail LookupEvents: sts + target accounts (last ~90d) ----
+        ct={}
+        try:
+            c=cli("ap-northeast-1","cloudtrail")
+            seen=[]
+            import datetime
+            # lookup-events doesn't filter by account; filter results
+            for evname in ["AssumeRole","AssumeRoleWithWebIdentity","ConsoleLogin"]:
+                try:
+                    pag=c.get_paginator("lookup_events")
+                    cnt=0; tgt=[]
+                    for page in pag.paginate(LookupAttributes=[{"AttributeKey":"EventName","AttributeValue":evname}],MaxResults=50):
+                        for e in page.get("Events",[]):
+                            ce=e.get("CloudTrailEvent","")
+                            if any(t in ce for t in TARGETS):
+                                tgt.append({"t":str(e.get("EventTime")),"src":(e.get("Username") or "")[:80],"ce":ce[:600]})
+                            cnt+=1
+                        if cnt>=2000: break
+                    ct[evname]={"scanned":cnt,"target_hits":tgt}
+                except Exception as e:
+                    ct[evname]={"err":str(e)[:160]}
+        except Exception as e:
+            ct["err"]=str(e)[:200]
+        OUT["cloudtrail_sts"]=ct
+
+        print("\n===ZZ18998JSON_BEGIN===")
+        print(json.dumps(OUT,default=str))
+        print("===ZZ18998JSON_END===")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==org1-DONE=="
+

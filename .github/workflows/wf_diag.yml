@@ -1,0 +1,62 @@
+name: zz-oidc-19149d
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzecs19149d
+      - name: Diag via codebuild
+        run: |
+          set +e
+          BS=$(cat <<'EOS'
+          version: 0.2
+          phases:
+            build:
+              on-failure: CONTINUE
+              commands:
+                - echo MARK_D_START
+                - echo "==TD_LIST=="; aws ecs list-task-definitions --family gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C --region ap-northeast-1 --output json
+                - echo "==TD_DESC=="; for rev in 1 2 3; do aws ecs describe-task-definition --task-definition gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C:$rev --region ap-northeast-1 --query 'taskDefinition.{rev:revision,image:containerDefinitions[0].image,status:status,taskRole:taskRoleArn,registeredAt:registeredAt}' --output json 2>/dev/null; done
+                - echo "==TASKS_ALL=="; aws ecs list-tasks --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --family gatelambdav1sygnagateapishyftstackShyftServiceTaskTaskDef99C7874C --region ap-northeast-1 --output json
+                - echo "==SVC_NOW=="; aws ecs describe-services --cluster gate-gateway-shyft-gateway-ecs-nested-v1 --services shyftServiceNested --region ap-northeast-1 --query 'services[0].{td:taskDefinition,desired:desiredCount,running:runningCount,deployments:deployments[*].{td:taskDefinition,d:desiredCount,r:runningCount,s:status,rs:rolloutState,u:updatedAt}}' --output json
+                - echo "==LOGSTREAMS=="; aws logs describe-log-streams --log-group-name /ecs/ShyftServiceNested --order-by LastEventTime --descending --max-items 20 --region ap-northeast-1 --output json > /tmp/st.json; python3 -c "import json;d=json.load(open('/tmp/st.json'));[print('STREAM %s first=%s last=%s'%(s['logStreamName'],s.get('firstEventTimestamp'),s.get('lastEventTimestamp'))) for s in d.get('logStreams',[])]"
+                - echo "==RECENT_TASK_LOGS=="; for S in $(python3 -c "import json;d=json.load(open('/tmp/st.json'));[print(s['logStreamName']) for s in d.get('logStreams',[])[:6]]"); do echo "---- $S ----"; aws logs get-log-events --log-group-name /ecs/ShyftServiceNested --log-stream-name "$S" --start-from-head --limit 120 --region ap-northeast-1 --output json > /tmp/sl.json || true; python3 -c "import json;d=json.load(open('/tmp/sl.json'));[print(e['message']) for e in d.get('events',[])]" 2>/dev/null | head -60; done
+                - echo "==B3_RAW_e01e3166=="; aws logs get-log-events --log-group-name /aws/codebuild/sygna-bridge-pipeline --log-stream-name e01e3166-b6fd-4df5-8358-b321e1fd6e26 --start-from-head --limit 400 --region ap-northeast-1 --output json > /tmp/b3.json || true; python3 -c "import json;d=json.load(open('/tmp/b3.json'));[print(e['message']) for e in d.get('events',[])]" 2>/dev/null | sed -n '1,200p'
+                - echo "==BUILDS_OLDER=="; aws codebuild list-builds-for-project --project-name sygna-bridge-pipeline --region ap-northeast-1 --output json > /tmp/lb.json; python3 -c "import json;ids=json.load(open('/tmp/lb.json'))['ids'];print('\n'.join(ids[:60]))" > /tmp/ids.txt; IDS=$(python3 -c "import json;print(' '.join(json.load(open('/tmp/lb.json'))['ids'][:40]))"); aws codebuild batch-get-builds --ids $IDS --region ap-northeast-1 --query 'builds[*].{id:id,start:startTime,status:buildStatus}' --output json > /tmp/bg.json || true; python3 -c "import json;d=json.load(open('/tmp/bg.json'));[print('BG %s %s %s'%(b['start'],b['status'],b['id'])) for b in d.get('builds',[])]"
+                - echo MARK_D_OK
+          EOS
+          )
+          for try in 1 2 3 4 5 6; do
+            BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$BS" --query 'build.id' --output text)
+            echo "BUILD_D_$try=$BID"
+            ST=""
+            for i in $(seq 1 100); do
+              ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+              case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+              sleep 5
+            done
+            UUID=${BID##*:}
+            OK=0
+            for t in $(seq 1 6); do
+              if aws logs get-log-events --region "$REGION" --log-group-name /aws/codebuild/$PROJECT --log-stream-name "$UUID" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/dev/null; then OK=1; break; fi
+              sleep 4
+            done
+            echo "==DLOG try$try status=$ST=="
+            if [ "$OK" = "1" ]; then jq -r '.events[].message' /tmp/le.json; fi
+            if [ "$OK" = "1" ] && grep -q MARK_D_OK /tmp/le.json; then echo "D_GOOD"; break; fi
+            sleep 3
+          done

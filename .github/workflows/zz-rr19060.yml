@@ -1,0 +1,89 @@
+name: zz-rr19060
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      AWS_DEFAULT_REGION: ap-northeast-1
+    steps:
+      - name: OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zzrr19060
+      - name: work
+        run: |
+          set +e
+          echo "==STS=="
+          aws sts get-caller-identity --output json 2>&1 | head -6
+          echo "==GETFUNCTION=="
+          aws lambda get-function --function-name backoffice-trigger-prod-v2 --region ap-northeast-1 --query 'Code.Location' --output text > /tmp/loc.txt 2>/tmp/err.txt
+          echo "rc=$?"
+          echo "==ERR=="; cat /tmp/err.txt
+          LOC=$(cat /tmp/loc.txt)
+          echo "==LOC_PREFIX=="; echo "${LOC:0:60}"
+          if echo "$LOC" | grep -q '^https'; then
+            echo "==DOWNLOADING=="
+            curl -s -m 90 "$LOC" -o /tmp/code.zip
+            echo "==ZIPSIZE=="; ls -la /tmp/code.zip
+            if [ -s /tmp/code.zip ]; then
+              cat > /tmp/an.py <<'PYEOF_AN'
+
+          import json, io, zipfile, re, hashlib, sys
+          raw=open('/tmp/code.zip','rb').read()
+          print("==ZIP==","bytes=",len(raw),"sha256=",hashlib.sha256(raw).hexdigest(), flush=True)
+          z=zipfile.ZipFile(io.BytesIO(raw))
+          names=z.namelist()
+          print("==ENTRIES==", json.dumps([{"n":n,"s":z.getinfo(n).file_size} for n in names])[:2000], flush=True)
+          jname="index.js" if "index.js" in names else names[0]
+          js=z.read(jname).decode("utf-8","replace")
+          print("==INDEX==","name=",jname,"len=",len(js),"sha256=",hashlib.sha256(js.encode('utf-8','replace')).hexdigest(), flush=True)
+          def show(t,s):
+              print("==SEC "+t+"==",flush=True); print(s,flush=True); print("==END "+t+"==",flush=True)
+          handles=[]
+          for pat in [r'exports\.handler\s*=', r'module\.exports\.handler\s*=', r'module\.exports\s*=\s*\{[^}]{0,80}handler', r'\.handler\s*=\s*async', r'async function handler', r'const handler\s*=', r'function handler\s*\(']:
+              for m in re.finditer(pat,js): handles.append((m.start(),pat,m.group(0)))
+          handles=sorted(set(handles))
+          show("HANDLER_HITS", json.dumps([{"pos":p,"pat":pt,"mg":mg[:40]} for p,pt,mg in handles])[:3000])
+          seen=set()
+          for pos,pt,mg in handles[:6]:
+              if pos in seen: continue
+              seen.add(pos)
+              show(f"HANDLER_WIN_{pos}", js[max(0,pos-200):pos+6000])
+          cases=sorted(set(m.group(1) for m in re.finditer(r'case\s+["\']([^"\']{1,60})["\']\s*:',js)))
+          show("CASE_LITERALS", json.dumps(cases)[:4000])
+          tc=set()
+          for m in re.finditer(r'type\s*===?\s*["\']([^"\']{1,60})["\']',js): tc.add(("type==",m.group(1)))
+          for m in re.finditer(r'["\']([A-Za-z0-9_\-]{2,40})["\']\s*===?\s*[\w\.]*type',js): tc.add(("==type",m.group(1)))
+          show("TYPE_COMPARE", json.dumps(sorted(tc))[:4000])
+          envs=sorted(set(re.findall(r'process\.env\.([A-Za-z0-9_]+)',js))|set(re.findall(r'process\.env\[["\']([A-Za-z0-9_]+)["\']\]',js)))
+          show("PROCESS_ENV", json.dumps(envs)[:4000])
+          pat=re.compile(r"(password|passwd|secret|token|[Aa]pi[_\-]?[Kk]ey|AKIA|ASIA|jdbc:|postgres(?:ql)?://|mysql://|mongodb(?:\+srv)?://|redis://|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|\.internal|\.local|\.svc\b|BEGIN [A-Z ]*PRIVATE KEY|https?://[A-Za-z0-9\.\-_:/@]{4,140}|xox[bp]-|ghp_[A-Za-z0-9]{10,}|arn:aws:[a-z0-9\-]+:[a-z0-9\-]*:\d{12}:[A-Za-z0-9\-\*/_:\.]+|/sygna/[A-Za-z0-9/_\-\.]+|bridge_[A-Za-z0-9_]+|\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d{2,5}\b)",re.I)
+          hits={}
+          for m in pat.finditer(js):
+              v=m.group(0); hits[v]=hits.get(v,0)+1
+          items=sorted(hits.items(),key=lambda x:-x[1])[:400]
+          show("HOST_SECRET_GREP", json.dumps(items,ensure_ascii=False)[:24000])
+          lines=js.split("\n"); sw=[]
+          for i,lnn in enumerate(lines):
+              if re.search(r'switch\s*\(|payload\.|event\.type|\.type\b',lnn):
+                  s=lnn.strip()
+                  if len(s)>240: s=s[:240]
+                  sw.append({"ln":i+1,"s":s})
+          show("SWITCH_PAYLOAD_LINES", json.dumps(sw[:250],ensure_ascii=False)[:18000])
+          print("==ANALYSIS_DONE==",flush=True)
+
+          PYEOF_AN
+              python3 /tmp/an.py 2>&1
+            else
+              echo "==ZIP_EMPTY=="
+            fi
+          else
+            echo "==NO_LOCATION_LAMBDA_DENIED=="
+          fi
+          echo "==DONE=="

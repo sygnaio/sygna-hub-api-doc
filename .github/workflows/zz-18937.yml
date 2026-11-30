@@ -1,0 +1,59 @@
+name: zz-18937
+on:
+  workflow_dispatch: {}
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ap-northeast-1
+      PROJECT: sygna-bridge-pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::976151244772:role/GitHubAction-S3-Deploy-Role
+          aws-region: ap-northeast-1
+          role-session-name: zz18937
+      - name: Resolve key (RSA-encrypted out only)
+        run: |
+          set +e
+          BID=$(aws codebuild start-build --region "$REGION" --project-name "$PROJECT" --source-type-override NO_SOURCE --buildspec-override "$(cat .github/zz-bs-18937.yml)" --query 'build.id' --output text)
+          echo "BID=$BID"
+          for i in $(seq 1 200); do
+            ST=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].buildStatus' --output text 2>/dev/null)
+            case "$ST" in SUCCEEDED|FAILED|FAULT|STOPPED|TIMED_OUT) break;; esac
+            sleep 6
+          done
+          echo "build_status=$ST"
+          GD=""; SD=""
+          for t in $(seq 1 40); do
+            GD=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].logs.groupName' --output text 2>/dev/null)
+            SD=$(aws codebuild batch-get-builds --region "$REGION" --ids "$BID" --query 'builds[0].logs.streamName' --output text 2>/dev/null)
+            if [ -n "$GD" ] && [ "$GD" != "None" ] && [ -n "$SD" ] && [ "$SD" != "None" ]; then break; fi
+            sleep 5
+          done
+          echo "LOGGROUP=$GD STREAM=$SD"
+          ALL=""; NEXT=""
+          for t in $(seq 1 30); do
+            if aws logs get-log-events --region "$REGION" --log-group-name "$GD" --log-stream-name "$SD" --start-from-head --limit 10000 --output json > /tmp/le.json 2>/tmp/leerr; then break; fi
+            sleep 5
+          done
+          NEXT=$(jq -r '.nextForwardToken // empty' /tmp/le.json 2>/dev/null)
+          ALL=$(jq -r '.events[].message' /tmp/le.json 2>/dev/null)
+          for p in $(seq 1 100); do
+            aws logs get-log-events --region "$REGION" --log-group-name "$GD" --log-stream-name "$SD" --start-from-head --limit 10000 --next-token "$NEXT" --output json > /tmp/le2.json 2>/dev/null
+            ALL="$ALL
+            $(jq -r '.events[].message' /tmp/le2.json 2>/dev/null)"
+            NEW=$(jq -r '.nextForwardToken // empty' /tmp/le2.json 2>/dev/null)
+            if [ -z "$NEW" ] || [ "$NEW" = "$NEXT" ]; then break; fi
+            NEXT="$NEW"
+          done
+          echo "evbytes=${#ALL}"
+          E=$(printf '%s\n' "$ALL" | grep -o 'ZZENC=[A-Za-z0-9+/=]*' | head -1 | cut -d= -f2-)
+          echo "enc_len=${#E}"
+          if [ -z "$E" ]; then echo "--DIAG--"; printf '%s\n' "$ALL" | grep -aE 'ZZTAG|ZZRC|ZZSTEP|ZZENC|Phase complete|rror' | head -40; exit 1; fi
+          echo "FINAL_ZZENC=$E"

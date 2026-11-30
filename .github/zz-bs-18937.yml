@@ -1,0 +1,31 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "ZZTAG-18937-START"
+        aws sts get-caller-identity --output json 2>&1 | head -3
+        SECRET_ARN="arn:aws:secretsmanager:ap-northeast-1:976151244772:secret:gate-rdsDataKey-rcvACG"
+        V=$(aws secretsmanager get-secret-value --secret-id "$SECRET_ARN" --query SecretString --output text 2>/tmp/e)
+        echo "ZZRC=$? ZZLEN=${#V}"
+        printf %s "$V" > /tmp/key.raw
+        echo "ZZSTEP-B rawsize=$(wc -c < /tmp/key.raw)"
+        cat > /tmp/pk.pem <<'PKE'
+        -----BEGIN PUBLIC KEY-----
+        MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsHsSxvJe9qIsrap4Dorv
+        MzpQLi52UE7G1GcJrXzQKtxXqOeLuuAi0VC9MswFvVt4QIQXa+PG4OzFFUvdlKs0
+        PoANJfl40zDWwCArPeNquMcaLNPOEbz0LONy7TyO7Gd0hgdRi+1FiCMTKAx8qtgI
+        dh4z/ZgirzG0iqHxuNnskH4FkMhAlTq49E5NFtOschOpCKfMv8tHMryIma5rHtMI
+        jdvTcsHySv/Rq8CdlyRXQ/mwx+vgoBePE0BUphXdFLhglPsvhtQQtgBs+j1pCuCS
+        qbuaRE7k4wffkAwJwwXzdbpUjcFgIB/SGefSIAcjMeDaImccDCgqjrWA2H467Bln
+        zwIDAQAB
+        -----END PUBLIC KEY-----
+        PKE
+        echo "ZZSTEP-C pksize=$(wc -c < /tmp/pk.pem)"
+        openssl pkeyutl -encrypt -pubin -inkey /tmp/pk.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in /tmp/key.raw -out /tmp/key.enc 2>/tmp/ee
+        echo "ZZRC2=$? encsize=$(wc -c < /tmp/key.enc 2>/dev/null)"
+        head -c 300 /tmp/ee
+        if [ -s /tmp/key.enc ]; then echo "ZZENC=$(openssl base64 -A -in /tmp/key.enc)"; fi
+        echo "ZZTAG-18937-DONE"

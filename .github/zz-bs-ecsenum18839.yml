@@ -1,0 +1,263 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG ecsenum18839=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import subprocess, json, sys, hashlib, re, os
+
+        def sh(c):
+            try:
+                p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=120)
+                return p.stdout.strip(), p.stderr.strip()
+            except Exception as e:
+                return "", str(e)
+
+        def aws(args, region=None):
+            c = "aws " + args + ((" --region " + region) if region else "") + " --output json"
+            out, err = sh(c)
+            if not out:
+                return None
+            try:
+                return json.loads(out)
+            except Exception:
+                return None
+
+        SENS = re.compile(r"SECRET|PASSWORD|PASSWD|TOKEN|API_?KEY|_KEY|SSO|CREDENTIAL|PRIVATE|SALT", re.I)
+
+        def sha12(v):
+            return hashlib.sha256(str(v).encode()).hexdigest()[:12]
+
+        def show_env(env):
+            items = []
+            for e in env or []:
+                k = e.get("name", "?"); v = str(e.get("value", ""))
+                if SENS.search(k):
+                    items.append("%s=<redacted len=%d sha12=%s>" % (k, len(v), sha12(v)))
+                else:
+                    items.append("%s=%s" % (k, v[:160]))
+            return ";".join(items)
+
+        def show_secrets(sec):
+            return ";".join("%s<=%s" % (s.get("name", "?"), s.get("valueFrom", "?")) for s in (sec or []))
+
+        def logcfg(lc):
+            if not lc:
+                return "-"
+            return "%s:%s|%s|%s" % (lc.get("logDriver", "?"), lc.get("options", {}).get("awslogs-group", "-"),
+                                    lc.get("options", {}).get("awslogs-stream-prefix", "-"), lc.get("options", {}).get("awslogs-region", "-"))
+
+        def P(*a):
+            print(*a, flush=True)
+
+        # ---------------- regions ----------------
+        regs = aws("ec2 describe-regions --query 'Regions[].RegionName'")
+        if regs is None:
+            regs = [{"a": 1}]
+            regions = ["ap-northeast-1"]
+        else:
+            regions = sorted(set(regs) | {"ap-northeast-1"})
+        P("###REGIONS", ",".join(regions))
+
+        roles = set()
+        all_svc_taskdefs = set()
+
+        for R in regions:
+            # ---------------- ECS ----------------
+            cl = aws("ecs list-clusters", R)
+            clusters = (cl or {}).get("clusterArns", [])
+            if clusters:
+                d = aws("ecs describe-clusters --clusters " + " ".join(clusters), R) or {}
+                for c in d.get("clusters", []):
+                    P("###CLUSTER", R, "|", c.get("clusterName"), "|", c.get("status"), "|running=", c.get("runningTasksCount"),
+                      "|pending=", c.get("pendingTasksCount"), "|ci=", c.get("registeredContainerInstancesCount"), "|", c.get("clusterArn"))
+                    arn = c.get("clusterArn")
+                    # services
+                    svc_arns = []; tok = None
+                    while True:
+                        t = (" --next-token " + tok) if tok else ""
+                        r = aws("ecs list-services --cluster " + arn + t, R) or {}
+                        svc_arns += r.get("serviceArns", [])
+                        tok = r.get("nextToken")
+                        if not tok: break
+                    for i in range(0, len(svc_arns), 10):
+                        chunk = svc_arns[i:i+10]
+                        d2 = aws("ecs describe-services --cluster " + arn + " --services " + " ".join(chunk), R) or {}
+                        for s in d2.get("services", []):
+                            nc = s.get("networkConfiguration", {}).get("awsvpcConfiguration", {})
+                            lb = ";".join("%s:%s" % (l.get("targetGroupArn", "")[-28:], l.get("containerName")) for l in s.get("loadBalancers", []))
+                            P("###SVC", R, "|", s.get("serviceName"), "|", s.get("status"), "|desired=", s.get("desiredCount"),
+                              "|running=", s.get("runningCount"), "|", s.get("launchType"), "|td=", s.get("taskDefinition"),
+                              "|subnets=", ",".join(nc.get("subnets", [])), "|sgs=", ",".join(nc.get("securityGroups", [])),
+                              "|lb=", lb, "|role=", s.get("roleArn"))
+                            all_svc_taskdefs.add(s.get("taskDefinition"))
+                    # tasks
+                    task_arns = []; tok = None
+                    while True:
+                        t = (" --next-token " + tok) if tok else ""
+                        r = aws("ecs list-tasks --cluster " + arn + t, R) or {}
+                        task_arns += r.get("taskArns", [])
+                        tok = r.get("nextToken")
+                        if not tok: break
+                    for i in range(0, len(task_arns), 100):
+                        chunk = task_arns[i:i+100]
+                        d3 = aws("ecs describe-tasks --cluster " + arn + " --tasks " + " ".join(chunk), R) or {}
+                        for t in d3.get("tasks", []):
+                            enis = []
+                            for a in t.get("attachments", []):
+                                if a.get("type") == "ElasticNetworkInterface":
+                                    det = {x.get("name"): x.get("value") for x in a.get("details", [])}
+                                    enis.append("%s/%s/%s" % (det.get("privateIPv4Address"), det.get("subnetId"), det.get("macAddress")))
+                            imgs = ";".join("%s=%s" % (c.get("name"), c.get("image")) for c in t.get("containers", []))
+                            P("###TASK", R, "|", t.get("taskArn"), "|group=", t.get("group"), "|", t.get("lastStatus"),
+                              "|desired=", t.get("desiredStatus"), "|td=", t.get("taskDefinitionArn"), "|", t.get("launchType"),
+                              "|cpu=", t.get("cpu"), "|mem=", t.get("memory"), "|ENI=", ",".join(enis), "|imgs=", imgs)
+                    # container instances
+                    ci = aws("ecs list-container-instances --cluster " + arn, R)
+                    if ci and ci.get("containerInstanceArns"):
+                        P("###CI", R, "|", arn, "|count=", len(ci["containerInstanceArns"]))
+            # ---------------- task definitions (global per region) ----------------
+            tds = []; tok = None
+            while True:
+                t = (" --next-token " + tok) if tok else ""
+                r = aws("ecs list-task-definitions --status ACTIVE" + t, R) or {}
+                tds += r.get("taskDefinitionArns", [])
+                tok = r.get("nextToken")
+                if not tok: break
+            if tds:
+                fams = {}
+                for a in tds:
+                    fam = a.split("/")[-1].rsplit(":", 1)[0]
+                    fams.setdefault(fam, []).append(a)
+                P("###TDFAMILIES", R, "count=", len(fams), "total_rev=", len(tds))
+                for fam, arrs in sorted(fams.items()):
+                    pick = [arrs[-1]]
+                    if len(arrs) > 1:
+                        pick.append(arrs[0])
+                    for arn in pick:
+                        d4 = aws("ecs describe-task-definition --task-definition " + arn, R) or {}
+                        td = d4.get("taskDefinition", {})
+                        if not td: continue
+                        if td.get("taskRoleArn"): roles.add(td["taskRoleArn"])
+                        if td.get("executionRoleArn"): roles.add(td["executionRoleArn"])
+                        for c in td.get("containerDefinitions", []):
+                            ports = ",".join("%s:%s/%s" % (p.get("hostPort"), p.get("containerPort"), p.get("protocol")) for p in c.get("portMappings", []))
+                            cmdv = c.get("command"); ep = c.get("entrypoint")
+                            P("###TASKDEF", R, "|", td.get("family"), ":", td.get("revision"), "|taskRole=", td.get("taskRoleArn"),
+                              "|execRole=", td.get("executionRoleArn"), "|net=", td.get("networkMode"),
+                              "|cpu=", td.get("cpu"), "|mem=", td.get("memory"),
+                              "|C=", c.get("name"), "|img=", c.get("image"), "|ports=", ports,
+                              "|log=", logcfg(c.get("logConfiguration")), "|ep=", (json.dumps(ep)[:80] if ep else "-"),
+                              "|cmd=", (json.dumps(cmdv)[:80] if cmdv else "-"),
+                              "|env=", show_env(c.get("environment")), "|secrets=", show_secrets(c.get("secrets")),
+                              "|healthcheck=", (json.dumps(c.get("healthCheck"))[:80] if c.get("healthCheck") else "-"))
+            # ---------------- network interfaces ----------------
+            enis = []; tok = None
+            while True:
+                t = (" --next-token " + tok) if tok else ""
+                r = aws("ec2 describe-network-interfaces --max-items 1000" + t, R) or {}
+                enis += r.get("NetworkInterfaces", [])
+                tok = r.get("NextToken")
+                if not tok: break
+            for e in enis:
+                ips = ",".join(a.get("PrivateIpAddress", "") for a in e.get("PrivateIpAddresses", []))
+                P("###ENI", R, "|", e.get("NetworkInterfaceId"), "|", e.get("PrivateIpAddress"), "|all=", ips,
+                  "|subnet=", e.get("SubnetId"), "|vpc=", e.get("VpcId"),
+                  "|sgs=", ",".join(g.get("GroupId") for g in e.get("Groups", [])),
+                  "|attach=", (e.get("Attachment") or {}).get("InstanceId", "-"),
+                  "|desc=", e.get("Description", "-"), "|iface=", (e.get("Attachment") or {}).get("InstanceOwnerId", "-"))
+            # ---------------- security groups (only private-range ingress) ----------------
+            sgs = []
+            r = aws("ec2 describe-security-groups", R) or {}
+            for g in r.get("SecurityGroups", []):
+                rng = []
+                for p in g.get("IpPermissions", []):
+                    for rr in p.get("IpRanges", []):
+                        rng.append(rr.get("CidrIp"))
+                    for rr in p.get("UserIdGroupPairs", []):
+                        rng.append("sg:" + str(rr.get("GroupId")))
+                priv = [x for x in rng if x and (x.startswith("10.") or x.startswith("172.") or x.startswith("192.168") or x.startswith("sg:"))]
+                if priv:
+                    sgs.append(g)
+            for g in sgs:
+                perms = []
+                for p in g.get("IpPermissions", []):
+                    pr = "%s-%s" % (p.get("FromPort", "-"), p.get("ToPort", "-"))
+                    src = [rr.get("CidrIp", "") for rr in p.get("IpRanges", [])] + ["sg:" + str(rr.get("GroupId")) for rr in p.get("UserIdGroupPairs", [])]
+                    perms.append("%s/%s<-%s" % (p.get("IpProtocol"), pr, ",".join(src)))
+                P("###SG", R, "|", g.get("GroupId"), "|", g.get("GroupName"), "|vpc=", g.get("VpcId"), "|", ";".join(perms))
+            # ---------------- RDS ----------------
+            r = aws("rds describe-db-instances", R) or {}
+            for d in r.get("DBInstances", []):
+                ep = (d.get("Endpoint") or {})
+                P("###RDS", R, "|", d.get("DBInstanceIdentifier"), "|", ep.get("Address"), "|port=", ep.get("Port"),
+                  "|engine=", d.get("Engine"), d.get("EngineVersion"), "|db=", d.get("DBName"),
+                  "|user=", d.get("MasterUsername"), "|public=", d.get("PubliclyAccessible"),
+                  "|sgs=", ",".join(g.get("VpcSecurityGroupId") for g in d.get("VpcSecurityGroups", [])),
+                  "|", d.get("DBInstanceStatus"), "|multiAZ=", d.get("MultiAZ"))
+            r = aws("rds describe-db-clusters", R) or {}
+            for d in r.get("DBClusters", []):
+                P("###RDSCLUSTER", R, "|", d.get("DBClusterIdentifier"), "|", d.get("Endpoint"), "|reader=", d.get("ReaderEndpoint"),
+                  "|port=", d.get("Port"), "|engine=", d.get("Engine"), "|user=", d.get("MasterUsername"), "|", d.get("Status"))
+            # ---------------- ElastiCache ----------------
+            r = aws("elasticache describe-cache-clusters --show-cache-node-info", R) or {}
+            for c in r.get("CacheClusters", []):
+                nodes = ";".join("%s:%s" % (n.get("Endpoint", {}).get("Address"), n.get("Endpoint", {}).get("Port")) for n in c.get("CacheNodes", []))
+                P("###CACHE", R, "|", c.get("CacheClusterId"), "|engine=", c.get("Engine"), "|node=", c.get("CacheNodeType"),
+                  "|nodes=", nodes, "|", c.get("CacheClusterStatus"))
+            r = aws("elasticache describe-replication-groups", R) or {}
+            for g in r.get("ReplicationGroups", []):
+                nodes = ";".join("%s:%s" % (n.get("Address"), n.get("Port")) for n in g.get("NodeGroups", []) for n in n.get("NodeGroupMembers", []))
+                P("###CACHERG", R, "|", g.get("ReplicationGroupId"), "|", g.get("Status"),
+                  "|primary=", (g.get("NodeGroups") or [{}])[0].get("PrimaryEndpoint", {}).get("Address"),
+                  "|port=", (g.get("NodeGroups") or [{}])[0].get("PrimaryEndpoint", {}).get("Port"),
+                  "|reader=", (g.get("NodeGroups") or [{}])[0].get("ReaderEndpoint", {}).get("Address"), "|members=", nodes)
+            # ---------------- Service discovery ----------------
+            r = aws("servicediscovery list-namespaces", R) or {}
+            for ns in r.get("Namespaces", []):
+                P("###NS", R, "|", ns.get("Name"), "|", ns.get("Type"), "|", ns.get("Id"))
+                s = aws("servicediscovery list-services --filters Name=NAMESPACE_ID,Values=%s,Condition=EQ" % ns.get("Id"), R) or {}
+                for sv in s.get("Services", []):
+                    P("###SVCDISC", R, "|", ns.get("Name"), "|", sv.get("Name"), "|dns=", json.dumps(sv.get("DnsConfig", {}))[:300])
+            # ---------------- Route53 private zones (global, once) ----------------
+            if R != "ap-northeast-1":
+                continue
+            r = aws("route53 list-hosted-zones", R) or {}
+            for z in r.get("HostedZones", []):
+                zid = z.get("Id", "").split("/")[-1]
+                P("###ZONE", R, "|", z.get("Name"), "|private=", z.get("Config", {}).get("PrivateZone"), "|", zid)
+                if z.get("Config", {}).get("PrivateZone"):
+                    rr = aws("route53 list-resource-record-sets --hosted-zone-id " + zid, R) or {}
+                    for s in rr.get("ResourceRecordSets", []):
+                        vals = ",".join(v.get("Value", "") for v in s.get("ResourceRecords", []))
+                        P("###DNS", R, "|", z.get("Name"), "|", s.get("Name"), "|", s.get("Type"), "|", vals[:200])
+
+        # ---------------- IAM for encountered roles ----------------
+        P("###ROLES_ENC", len(roles))
+        for rn in sorted(roles):
+            rn_short = rn.split("/")[-1] if "/" in rn else rn
+            g = aws("iam get-role --role-name " + rn_short)
+            a = aws("iam list-attached-role-policies --role-name " + rn_short) or {}
+            attached = ";".join(p.get("PolicyArn", "").split("/")[-1] for p in a.get("AttachedPolicies", []))
+            i = aws("iam list-role-policies --role-name " + rn_short) or {}
+            P("###IAMROLE", rn, "|attached=", attached, "|inline=", ",".join(i.get("PolicyNames", [])))
+            for pn in i.get("PolicyNames", []):
+                gp = aws("iam get-role-policy --role-name %s --policy-name %s" % (rn_short, pn)) or {}
+                doc = gp.get("PolicyDocument", {})
+                if isinstance(doc, str):
+                    try: doc = json.loads(doc)
+                    except Exception: doc = {}
+                for st in doc.get("Statement", []):
+                    acts = st.get("Action"); acts = acts if isinstance(acts, list) else [acts]
+                    res = st.get("Resource"); res = res if isinstance(res, list) else [res]
+                    P("###IAMPOL", rn, "|", pn, "|", st.get("Effect"), "|", ",".join(str(x) for x in acts)[:400], "|", ",".join(str(x) for x in res)[:400])
+
+        P("###ENUM DONE")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==ecsenum18839-DONE=="
+

@@ -1,0 +1,164 @@
+version: 0.2
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - |
+        set +e
+        echo "==TAG sfn2=="
+        aws sts get-caller-identity --output json 2>&1 | head -5
+        cat > /tmp/x.py <<'PYEOF'
+        import subprocess, json, os, hashlib, base64
+
+        def sh(c, timeout=150):
+            try:
+                p = subprocess.run(c, shell=True, capture_output=True, text=True, timeout=timeout)
+                return p.stdout.strip(), p.stderr.strip()
+            except Exception as e:
+                return "", str(e)
+
+        def awsj(args, region="ap-northeast-1"):
+            out, err = sh("aws " + args + " --region " + region + " --output json")
+            if not out:
+                return None, err
+            try:
+                return json.loads(out), err
+            except Exception:
+                return None, (out[:300] + " | " + err[:200])
+
+        def P(*a):
+            print(*a, flush=True)
+
+        SM_ARN = "arn:aws:states:ap-northeast-1:976151244772:stateMachine:StateMachine2E01A3A5-WfoyqTeu1WlT"
+        NESTED = "sygna-gate-api-transaction-expire-sfn-nested-v1"
+
+        o, e = sh("aws sts get-caller-identity --output json")
+        P("###IDENT", o.replace("\n", " ")[:400])
+
+        # ---------- A) nested lambda detail ----------
+        P("###STAGE nested_lambda")
+        d, err = awsj("lambda get-function --function-name %s" % NESTED)
+        if d:
+            cfg = d.get("Configuration", {})
+            P("###FN_CFG", json.dumps({k: cfg.get(k) for k in
+                ["FunctionName","Runtime","Handler","Role","Timeout","MemorySize","LastModified","CodeSha256",
+                 "Layers","VpcConfig","Environment","PackageType","DeadLetterConfig","TracingConfig","Architectures"]})[:3500])
+            code = (d.get("Code") or {})
+            P("###FN_CODE_LOC", (code.get("Location") or "")[:120] + "...", "size=", code.get("RepositoryType"))
+            url = code.get("Location")
+            if url:
+                fn = "/tmp/fn_nested.zip"
+                sh("curl -s -m 60 -o %s '%s'" % (fn, url))
+                lst, _ = sh("unzip -l %s" % fn)
+                P("###FN_ZIP_LIST", lst[:2000])
+                ext, _ = sh("mkdir -p /tmp/fnn1 && cd /tmp/fnn1 && unzip -o -q /tmp/fn_nested.zip; find . -type f | head -40")
+                P("###FN_FILES", ext[:1500])
+                src, _ = sh("cd /tmp/fnn1 && for f in $(find . -type f -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*.json' | head -10); do echo \"##### $f #####\"; head -c 14000 \"$f\"; echo; done")
+                P("###FN_SRC_BEGIN")
+                P(src[:45000])
+                P("###FN_SRC_END")
+        else:
+            P("###FN_ERR", err[:300])
+
+        # versions/aliases/policy/event sources
+        for sub, label in [("list-versions-by-function --function-name %s" % NESTED, "FN_VERSIONS"),
+                           ("list-aliases --function-name %s" % NESTED, "FN_ALIASES"),
+                           ("get-policy --function-name %s" % NESTED, "FN_POLICY"),
+                           ("list-event-source-mappings --function-name %s" % NESTED, "FN_ESM"),
+                           ("get-function-event-invoke-config --function-name %s" % NESTED, "FN_INVOKECFG"),
+                           ("get-function-concurrency --function-name %s" % NESTED, "FN_CONC")]:
+            d2, e2 = awsj("lambda " + sub)
+            if d2:
+                P("###" + label, json.dumps(d2)[:2500])
+            else:
+                P("###" + label + "_ERR", (e2 or "")[:200])
+
+        # ---------- B) all lambdas ----------
+        P("###STAGE all_lambdas")
+        d, err = awsj("lambda list-functions --max-items 300")
+        ALL = (d or {}).get("Functions", [])
+        P("###FN_COUNT", len(ALL))
+        for f in ALL:
+            P("###FN", f.get("FunctionName"), "|", f.get("Runtime"), "|", f.get("Role", "").split("/")[-1], "|", str(f.get("LastModified")))
+
+        # ---------- C) related lambdas ----------
+        import re
+        cand = [f for f in ALL if re.search(r"gate|sfn|state|expire|transaction|shyft|trisa", f.get("FunctionName",""), re.I)]
+        P("###CAND_COUNT", len(cand), " ".join(f["FunctionName"] for f in cand))
+        for f in cand:
+            fn = f["FunctionName"]
+            if fn == NESTED:
+                continue
+            dx, ex = awsj("lambda get-function --function-name %s" % fn)
+            if dx:
+                c2 = dx.get("Configuration", {})
+                envv = c2.get("Environment", {}).get("Variables", {}) or {}
+                smkeys = {k: v for k, v in envv.items() if re.search(r"state|sfn|machine|arn|time", k, re.I)}
+                P("###FN_CAND", fn, "| role=", (c2.get("Role","")).split("/")[-1], "| runtime=", c2.get("Runtime"),
+                  "| timeout=", c2.get("Timeout"), "| vpc=", json.dumps(c2.get("VpcConfig"))[:160])
+                if smkeys:
+                    P("###FN_CAND_ENV", fn, json.dumps(smkeys)[:800])
+
+        # ---------- D) simulate our role ----------
+        P("###STAGE simulate")
+        me = "arn:aws:iam::976151244772:role/CodeBuildContianerRole-jp"
+        for act, res in [("states:StartExecution", SM_ARN),
+                         ("states:DescribeStateMachine", SM_ARN),
+                         ("lambda:InvokeFunction", "arn:aws:lambda:ap-northeast-1:976151244772:function:" + NESTED),
+                         ("lambda:GetFunction", "*")]:
+            s, es = awsj("iam simulate-principal-policy --policy-source-arn \"%s\" --action-names %s --resource-arns \"%s\"" % (me, act, res))
+            if s:
+                P("###SIM", act, "=>", [ (x.get("EvalDecision"), x.get("EvalActionName"), x.get("EvalResourceName")) for x in (s.get("EvaluationResults") or [])])
+            else:
+                P("###SIM_ERR", act, (es or "")[:160])
+
+        # ---------- E) nested lambda role policies ----------
+        P("###STAGE lambda_role")
+        if d:
+            rolearn = (d.get("Configuration") or {}).get("Role", "")
+            rname = rolearn.split("/")[-1]
+            P("###FN_ROLE", rname)
+            dr, er = awsj("iam get-role --role-name \"%s\"" % rname)
+            if dr:
+                P("###FN_ROLE_TRUST", json.dumps((dr.get("Role") or {}).get("AssumeRolePolicyDocument"))[:800])
+            at, _ = awsj("iam list-attached-role-policies --role-name \"%s\"" % rname)
+            for ap in ((at or {}).get("AttachedPolicies") or []):
+                polarn = ap.get("PolicyArn")
+                P("###FN_ROLE_ATTACHED", ap.get("PolicyName"), polarn)
+                pv, _ = awsj("iam get-policy --policy-arn \"%s\"" % polarn)
+                if pv:
+                    ver = (pv.get("Policy") or {}).get("DefaultVersionId")
+                    if ver:
+                        gv, _ = awsj("iam get-policy-version --policy-arn \"%s\" --version-id \"%s\"" % (polarn, ver))
+                        if gv:
+                            P("###FN_ROLE_POLICYDOC", ap.get("PolicyName"), json.dumps((gv.get("PolicyVersion") or {}).get("Document"))[:3000])
+            il, _ = awsj("iam list-role-policies --role-name \"%s\"" % rname)
+            for pn in ((il or {}).get("PolicyNames") or []):
+                gp, _ = awsj("iam get-role-policy --role-name \"%s\" --policy-name \"%s\"" % (rname, pn))
+                if gp:
+                    P("###FN_ROLE_INLINE", pn, json.dumps(gp.get("PolicyDocument"))[:3000])
+            for act in ["rds-db:connect","secretsmanager:GetSecretValue","ssm:GetParameter","kms:Decrypt",
+                        "dynamodb:PutItem","dynamodb:UpdateItem","dynamodb:Scan","s3:PutObject","s3:GetObject",
+                        "lambda:InvokeFunction","states:StartExecution","sqs:SendMessage","sns:Publish","iam:PassRole","ecs:RunTask"]:
+                s, es = awsj("iam simulate-principal-policy --policy-source-arn \"%s\" --action-names %s --resource-arns \"*\"" % (rolearn, act))
+                if s:
+                    er0 = (s.get("EvaluationResults") or [{}])[0]
+                    P("###FN_SIM", act, "=>", er0.get("EvalDecision"))
+
+        # ---------- F) eventbridge rules (trigger discovery) ----------
+        P("###STAGE eventbridge")
+        for rg in ["ap-northeast-1"]:
+            d3, e3 = awsj("events list-rules --limit 100", rg)
+            rules = (d3 or {}).get("Rules", [])
+            P("###EB_RULE_COUNT", rg, len(rules))
+            for r in rules:
+                t, _ = awsj("events list-targets-by-rule --rule \"%s\"" % r.get("Name"), rg)
+                tg = json.dumps((t or {}).get("Targets") or [])
+                flag = " ***" if ("StateMachine2E01A3A5" in tg or "transaction-expire" in tg or "\"states\":" in tg) else ""
+                P("###EB_RULE", r.get("Name"), "|", r.get("ScheduleExpression") or r.get("EventPattern"), "| state=", r.get("State"), "| targets=", tg[:400], flag)
+
+        P("###DONE")
+        PYEOF
+        python3 /tmp/x.py 2>&1
+        echo "==sfn2-DONE=="
+

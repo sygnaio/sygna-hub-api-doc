@@ -1,0 +1,27 @@
+version: 0.2
+env:
+  shell: bash
+  variables:
+    AWS_RETRY_MODE: standard
+    AWS_MAX_ATTEMPTS: "2"
+phases:
+  build:
+    on-failure: CONTINUE
+    commands:
+      - echo "==C3B-BEGIN=="
+      - echo "==STS=="
+      - aws sts get-caller-identity --output json 2>&1
+      - echo "==INSTANCE_PROFILES_COUNT=="
+      - aws iam list-instance-profiles --output json 2>&1 | jq -r '"count="+((.InstanceProfiles|length)|tostring)+" names="+([.InstanceProfiles[]?.InstanceProfileName]|join(","))' 2>&1
+      - echo "==ROLES_COUNT=="
+      - aws iam list-roles --output json 2>&1 | jq -r '"roles="+((.Roles|length)|tostring)' 2>&1
+      - echo "==ROLES_NODE_LIKE=="
+      - aws iam list-roles --output json 2>&1 | jq -r '.Roles[]? | select(.RoleName|test("(?i)eks|node|batch|emr|lightsail|workspace|ec2|instance")) | .RoleName' 2>&1
+      - echo "==ALL_ROLE_NAMES=="
+      - aws iam list-roles --output json 2>&1 | jq -r '[.Roles[]?.RoleName]|join(",")' 2>&1
+      - echo "==EC2_SSM_APNE1=="
+      - aws ec2 describe-instances --region ap-northeast-1 --query 'length(Reservations[].Instances[])' --output text 2>&1
+      - aws ssm describe-instance-information --region ap-northeast-1 --output json 2>&1 | head -c 400
+      - echo "==SSM_HYBRID_ACTIVATIONS=="
+      - aws ssm describe-activations --region ap-northeast-1 --output json 2>&1 | head -c 400
+      - echo "==C3B-END=="
