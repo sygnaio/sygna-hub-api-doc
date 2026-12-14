@@ -1,5 +1,17 @@
 # Sygna Hub Document
 
+## Set up Hub with Claude Code (first-time deployers)
+
+The [`sygna-hub-setup`](sygna-hub-setup/SKILL.md) folder is a [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) that walks you through your first Hub deployment: it builds and validates `config.yml`, starts Hub with docker-compose (optionally behind nginx/SSL) or deploys it to AWS with a CloudFormation template, checks that it is healthy, and helps you find Hub API endpoints afterwards.
+
+Install: copy the `sygna-hub-setup/` folder into `~/.claude/skills/` (all projects) or `<your project>/.claude/skills/`, then ask Claude Code, for example: *"Help me set up Sygna Hub for the first time."*
+
+- You type `license_key` and other secrets into your own `config.yml`; do not paste them into the chat. The skill generates `jwt_secret` and `data_encryption_key` locally.
+- Needs Docker, Python 3, curl and openssl. API schema lookup additionally needs `pip install pyyaml`.
+- TRISA and Shyft/Veriscope are not covered by the skill.
+- AWS: use the skill's CloudFormation template; the `docker context create ecs` flow in `platform/README.md` relies on a Docker integration that was retired in November 2023.
+
+
 ## Hub service
 ![image](platform/assets/hub_docker-compose.jpg)
 
