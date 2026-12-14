@@ -34,7 +34,7 @@ aws cloudformation validate-template --template-body file://"$SKILL_DIR/template
      {"ParameterKey": "AdminPassword",    "ParameterValue": "<user types this in the file>"}
    ]
    ```
-   (Add `EmailHost`, `EmailAccount`, `EmailPassword`, `EmailFromEmail` only if you use email; `EmailPassword` is then required.)
+   (Add `EmailHost`, `EmailAccount`, `EmailPassword`, `EmailFromEmail` only if you use email; `EmailPassword` is then required.) This file is JSON: a password containing `"` or `\` must be escaped (`\"`, `\\`), or use the console instead.
 2. Create the stack (the secrets never appear on the command line):
    ```
    aws cloudformation create-stack --stack-name sygna-hub \
@@ -46,6 +46,8 @@ aws cloudformation validate-template --template-body file://"$SKILL_DIR/template
 Alternatively use the CloudFormation console: *Create stack -> Upload a template file* and type the parameters in the form (secret parameters are masked).
 
 The deployment creates billable resources (RDS, ALB, Fargate). The ECS services use a deployment circuit breaker, so a wrong image tag, license or password rolls back instead of looping for hours.
+
+**Database deletion protection** (`DbDeletionProtection`) defaults to `false` for the first deployment: if the first create fails, CloudFormation has to delete the database while rolling back, and a protected database would leave the stack stuck in `ROLLBACK_FAILED` with billable resources behind. **After the first successful deployment, update the stack with `DbDeletionProtection=true`** (production checklist). If a create did fail with protection on: `aws rds modify-db-instance --db-instance-identifier <id> --no-deletion-protection --apply-immediately`, then delete the stack again.
 
 ## After deploy
 1. Read the stack **Outputs**: `LoadBalancerDnsName`, `ConsoleUrl`, `CallbackHost`, `DataEncryptionKeySecretArn`.
@@ -69,10 +71,11 @@ Backend settings come from environment variables whose names are taken from upst
 ## Known limits and things to verify
 - **Not deployed or tested end to end.** The template passes `cfn-lint`; it has not been deployed in a real AWS account by the author. Do a trial deployment in a test account first.
 - **Settings without a known env var**: the upstream override file does not list environment variables for `frontend.url` (needed by Email Protocol links), email `encryption_mode`, or Google login. Check the latest upstream config documentation or ask Sygna how to provide these on ECS (for example, via a mounted `config.yml`), and extend the task definition accordingly. Until then, use the default email settings and do not rely on Email Protocol over AWS without verifying it.
-- **Deleting the stack**: the database has deletion protection. Disable it (`aws rds modify-db-instance --no-deletion-protection ...`) before `delete-stack`. On delete, a final DB snapshot is taken and the DB secret, the data-encryption-key secret and the log group are **retained** (delete them yourself when no longer needed).
+- **Deleting the stack**: if `DbDeletionProtection` is `true`, disable it first (`aws rds modify-db-instance --no-deletion-protection ...`) or `delete-stack` fails at the RDS step. On delete, a final DB snapshot is taken and the DB secret, the data-encryption-key secret and the log group are **retained** (delete them yourself when no longer needed).
 - **Subnets**: `SubnetIds` must belong to `VpcId` and span two Availability Zones; the template does not check this. For private subnets with a NAT gateway, adapt the template (the database already is not publicly accessible).
 - **Health check**: the target groups check `GET /v1/` (the endpoint swagger documents as the health check). Upstream's older override used `/v1/vasp-server-status`; if targets stay unhealthy, check the backend logs and adjust `HealthCheckPath`.
-- **Email transport security**: the environment variables for email TLS mode are unknown (see above), so SMTP servers that require STARTTLS/SSL may fail and credentials could travel unencrypted. Verify before relying on email.
+- **Email transport security**: the template does not set a TLS mode. Upstream's override lists a deprecated `EMAIL_TLS_SUPPORT` variable but no variable for `encryption_mode` (`SSL/TLS` / `STARTTLS`), so SMTP servers that require TLS may fail and credentials could travel unencrypted. Verify before relying on email.
+- **Several `settings:` blocks**: `gen_secrets.sh` edits only the first one.
 - **Several backend tasks**: Hub runs cron jobs in the default `work_type`. If you raise `DesiredCount` above 1, create separate services (one `cronjob`, the rest `api`) first. Same-name env var for `work_type` should be confirmed with Sygna.
 - **RDS password rotation** and Multi-AZ/HA, WAF, private subnets, and Route 53 records are left to you.
 - To change image versions later, update the stack parameters; ECS does a rolling replacement.

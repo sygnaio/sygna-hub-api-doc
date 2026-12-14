@@ -3,7 +3,7 @@
 #
 # Usage: gen_secrets.sh CONFIG_FILE [--force]
 #
-# - Only keys inside the top-level `settings:` section are touched.
+# - Only keys inside the (first) top-level `settings:` section are touched. CRLF files are supported.
 # - Existing real values are kept unless --force is given. Placeholder values (empty,
 #   the upstream example, anything containing <...>, all zeros) are replaced.
 # - If a key is missing from `settings:` the script fails and leaves the file unchanged.
@@ -38,16 +38,19 @@ status="$(awk '
   BEGIN { q = "\047" }
   function placeholder(line,   v) {
     v = line
+    sub(/\r$/, "", v)
     sub(/^[^:]*:[ \t]*/, "", v)
+    sub(/^#.*$/, "", v)
     sub(/[ \t]+#.*$/, "", v)
     gsub("^[\"" q "]|[\"" q "]$", "", v)
     return (v == "" || v == "p@ssWord0" || v == "000000000000000000000000000abcde" || v ~ /</ || v ~ /^0+$/)
   }
-  function handle(key, val,   ind) {
+  function handle(key, val,   ind, cr) {
     seen[key] = 1
     if (ENVIRON["FORCE_FLAG"] == "1" || placeholder($0)) {
       match($0, /^[ \t]+/); ind = substr($0, 1, RLENGTH)
-      print ind key ": " val
+      cr = ($0 ~ /\r$/) ? "\r" : ""
+      print ind key ": " val cr
       print "CHANGED " key > "/dev/stderr"
     } else {
       print

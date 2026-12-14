@@ -50,8 +50,10 @@ def _scalar(s):
             raise ValueError("unterminated quoted string")
         inner = s[1:-1]
         return inner.replace("''", "'") if s[0] == "'" else inner
-    if s and s[0] in "@`":
-        raise ValueError("a value cannot start with '@' or a backtick; put it in quotes")
+    if s and s[0] in "@`!*&{[%|>":
+        raise ValueError("a value cannot start with a character that YAML treats specially; put it in quotes")
+    if re.search(r":(\s|$)", s):
+        raise ValueError("a plain value cannot contain ': '; put it in quotes")
     low = s.lower()
     if low in ("true", "false"):
         return low == "true"
@@ -95,7 +97,7 @@ def mini_yaml(text):
             key, _, rest = rows[i][1].partition(":")
             key, rest = key.strip(), rest.strip()
             if key in out:
-                raise ConfigSyntaxError(n, f"duplicate key '{key}'")
+                raise ConfigSyntaxError(n, "duplicate key")
             i += 1
             if rest:
                 out[key] = scalar(rest, n)
@@ -105,17 +107,25 @@ def mini_yaml(text):
                 out[key] = ""
         return out, i
 
-    data, _ = block(0, rows[0][0] if rows else 0)
+    data, used = block(0, rows[0][0] if rows else 0)
+    if used < len(rows):
+        raise ConfigSyntaxError(rows[used][2], "unexpected indentation")
     return data if isinstance(data, dict) else {}
 
 
 def load(path):
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except UnicodeDecodeError:
+        raise ConfigSyntaxError(0, "file is not valid UTF-8 text")
     try:
         import yaml  # type: ignore
     except ImportError:
-        return mini_yaml(text)
+        try:
+            return mini_yaml(text)
+        except RecursionError:
+            raise ConfigSyntaxError(0, "nesting is too deep")
 
     class StrictLoader(yaml.SafeLoader):
         pass
@@ -125,7 +135,7 @@ def load(path):
         for k, _ in node.value:
             key = loader.construct_object(k, deep=True)
             if key in seen:
-                raise ConfigSyntaxError(k.start_mark.line + 1, f"duplicate key '{key}'")
+                raise ConfigSyntaxError(k.start_mark.line + 1, "duplicate key")
             seen.add(key)
         return yaml.SafeLoader.construct_mapping(loader, node, deep)
 
@@ -135,6 +145,8 @@ def load(path):
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         raise ConfigSyntaxError((mark.line + 1) if mark else 0, "invalid YAML syntax")
+    except RecursionError:
+        raise ConfigSyntaxError(0, "nesting is too deep")
     return data if isinstance(data, dict) else {}
 
 

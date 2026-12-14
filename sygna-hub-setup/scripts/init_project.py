@@ -40,9 +40,10 @@ import string
 import sys
 
 ALNUM = string.ascii_letters + string.digits
-EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
-URL_RE = re.compile(r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$")
-TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+URL_RE = re.compile(r"https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
+TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+MAX_URL = 300
 
 
 class InitError(Exception):
@@ -94,6 +95,10 @@ def remove_key(lines, key, required=False):
         start -= 1
     del lines[start:idx + 1]
     return True
+
+
+def url_ok(u):
+    return len(u) <= MAX_URL and URL_RE.fullmatch(u) is not None
 
 
 # --------------------------------------------------------------------- generators
@@ -307,25 +312,27 @@ def parse(argv):
     p.add_argument("--force", action="store_true")
     a = p.parse_args(argv)
     a.callback_host = a.callback_host.rstrip("/")
-    if not a.callback_host.startswith("https://") or not URL_RE.match(a.callback_host):
+    if not a.callback_host.startswith("https://") or not url_ok(a.callback_host):
         p.error("--callback-host must be a plain https:// URL without spaces, quotes or '#' (Sygna Bridge calls it)")
-    if not EMAIL_RE.match(a.admin_account):
+    if len(a.admin_account) > 254 or not EMAIL_RE.fullmatch(a.admin_account):
         p.error("--admin-account must be a plain email address")
-    if a.image_tag is not None and not TAG_RE.match(a.image_tag):
+    if a.image_tag is not None and not TAG_RE.fullmatch(a.image_tag):
         p.error("--image-tag may only contain letters, digits, '.', '_' and '-'")
     for name in ("console_port", "backend_port"):
         if not 0 < getattr(a, name) < 65536:
             p.error(f"--{name.replace('_', '-')} must be a valid port")
+    if a.env == "prod" and a.image_tag in ("latest", "latest-beta"):
+        p.error("a production deployment should pin an X.Y.Z image tag, not a floating tag")
     if a.env == "prod" and not a.frontend_url:
         p.error("--frontend-url (https public URL of the console) is required with --env prod")
     a.frontend_url = (a.frontend_url or f"http://localhost:{a.console_port}").rstrip("/")
-    if not URL_RE.match(a.frontend_url):
+    if not url_ok(a.frontend_url):
         p.error("--frontend-url must be a plain http(s) URL without spaces, quotes or '#'")
     if a.env == "prod" and not a.frontend_url.startswith("https://"):
         p.error("--frontend-url must be https with --env prod")
     default_api = a.callback_host + "/v1" if a.env == "prod" else f"http://localhost:{a.backend_port}/v1"
     a.backend_api_url = (a.backend_api_url or default_api).rstrip("/")
-    if not URL_RE.match(a.backend_api_url):
+    if not url_ok(a.backend_api_url):
         p.error("--backend-api-url must be a plain http(s) URL without spaces, quotes or '#'")
     return a
 
@@ -366,6 +373,9 @@ def main(argv):
         print(f"ERROR: {e}\nNothing was written.")
         return 1
 
+    if existing and os.path.isdir(os.path.join(a.dir, "db")):
+        print("WARNING: an existing ./db directory was found. A new database password does NOT change the password "
+              "inside an existing Postgres data directory; keep the old password or recreate the database.")
     print(f"Wrote {cfg_out} and {cmp_out} (mode 600). Passwords were generated and are not shown.")
     print(f"  environment : {a.env}   image tags: backend={tags['backend']} console={tags['console']}")
     print(f"  ports       : console {a.console_port}, backend {a.backend_port}   amd64 platform: {'yes' if add_platform else 'no'}")

@@ -14,7 +14,7 @@ Metadata:
       - Label: { default: Images }
         Parameters: [BackendImageTag, FrontendImageTag]
       - Label: { default: Database }
-        Parameters: [DbInstanceClass, DbAllocatedStorage, DbEngineVersion, DbMultiAz]
+        Parameters: [DbInstanceClass, DbAllocatedStorage, DbEngineVersion, DbMultiAz, DbDeletionProtection]
       - Label: { default: Email (optional) }
         Parameters: [EmailHost, EmailAccount, EmailPassword, EmailFromEmail, EmailDisplayName]
       - Label: { default: Sizing }
@@ -33,23 +33,33 @@ Parameters:
     Description: ACM certificate ARN (same region) that covers both FrontendDomain and BackendDomain.
   FrontendDomain:
     Type: String
+    AllowedPattern: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    ConstraintDescription: A hostname only, without scheme or path (for example hub.example.com).
     Description: Hostname of the console, e.g. hub.example.com (no scheme).
   BackendDomain:
     Type: String
+    AllowedPattern: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    ConstraintDescription: A hostname only, without scheme or path (for example hub-api.example.com).
     Description: Hostname of the API, e.g. hub-api.example.com (no scheme). This becomes callback_host.
   IngressCidr:
     Type: String
     Default: 0.0.0.0/0
+    AllowedPattern: '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    ConstraintDescription: An IPv4 CIDR such as 203.0.113.0/24.
     Description: Who may reach the load balancer. Sygna Bridge must reach the backend, so only narrow this if you know Sygna's source addresses.
   ConsoleAllowedCidr:
     Type: String
     Default: 0.0.0.0/0
+    AllowedPattern: '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    ConstraintDescription: An IPv4 CIDR such as 203.0.113.0/24.
     Description: >-
       Who may open the console (FrontendDomain). Unlike the API, the console does not need to be reachable
       by Sygna Bridge, so restrict it to your office/VPN range (for example 203.0.113.0/24). Other source
       addresses get a 404 from the load balancer.
   VaspCode:
     Type: String
+    AllowedPattern: '^[A-Za-z0-9]+$'
+    ConstraintDescription: Letters and digits only.
     Description: VASP code from the registration email.
   LicenseKey:
     Type: String
@@ -58,6 +68,8 @@ Parameters:
     Description: Sygna Hub API key (license key). Stored in Secrets Manager.
   AdminAccount:
     Type: String
+    AllowedPattern: '^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$'
+    ConstraintDescription: A plain email address.
     Description: Email address of the first console user.
   AdminPassword:
     Type: String
@@ -89,6 +101,14 @@ Parameters:
     Type: String
     Default: "false"
     AllowedValues: ["true", "false"]
+  DbDeletionProtection:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Keep "false" for the FIRST deployment: if the first create fails, CloudFormation must delete the
+      database while rolling back, and deletion protection would leave the stack stuck. After the first
+      successful deployment, update the stack with "true" (required for production).
   EmailHost:
     Type: String
     Default: ""
@@ -116,6 +136,10 @@ Parameters:
     Default: 90
 
 Rules:
+  DistinctHostnames:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref FrontendDomain, !Ref BackendDomain]]
+        AssertDescription: FrontendDomain and BackendDomain must be different hostnames.
   EmailNeedsPassword:
     RuleCondition: !Not [!Equals [!Ref EmailHost, ""]]
     Assertions:
@@ -230,7 +254,7 @@ Resources:
       PubliclyAccessible: false
       MultiAZ: !Ref DbMultiAz
       BackupRetentionPeriod: 7
-      DeletionProtection: true
+      DeletionProtection: !Ref DbDeletionProtection
 
   # -------------------------------------------------------------------- roles
   ExecutionRole:
@@ -241,7 +265,7 @@ Resources:
         Statement:
           - { Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: "sts:AssumeRole" }
       ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
       Policies:
         - PolicyName: read-hub-secrets
           PolicyDocument:

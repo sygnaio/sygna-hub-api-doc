@@ -420,5 +420,86 @@ class InitProjectHardening(InitProject):
         self.assertIn("symlink", r.stdout)
 
 
+class ReviewRound2(unittest.TestCase):
+    def run_validate(self, data: bytes):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.yml")
+            with open(path, "wb") as f:
+                f.write(data)
+            return subprocess.run([sys.executable, "-I", os.path.join(HERE, "validate_config.py"), path], capture_output=True, text=True)
+
+    def test_specially_leading_values_and_trailing_garbage_are_invalid(self):
+        for text in ("settings:\n  admin_password: !Secret1abc\n", "settings:\n  admin_password: *Secret1abc\n",
+                     "settings:\n  admin_password: {Secret1abc\n", "settings:\n  admin_password: a: Secret1abc\n",
+                     "settings:\n  a: 1\n   zzz: 1\n", "settings:\n  a: 1\nSECRETX: [\n"):
+            r = self.run_validate(text.encode())
+            self.assertEqual(r.returncode, 1, text + r.stdout)
+            self.assertIn("not valid YAML", r.stdout, text)
+            self.assertNotIn("Secret1", r.stdout + r.stderr)
+            self.assertNotIn("SECRETX", r.stdout + r.stderr)
+
+    def test_bom_is_accepted(self):
+        r = self.run_validate(b"\xef\xbb\xbf" + GOOD.encode())
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_binary_input_gives_generic_message(self):
+        r = self.run_validate(b"\xff\xfe\x00\x80binary\x81\x82")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        self.assertIn("not valid", r.stdout)
+
+    def test_duplicate_key_message_does_not_echo_the_key(self):
+        r = self.run_validate(b"settings:\n  SECRETNAME: 1\n  SECRETNAME: 2\n")
+        self.assertIn("duplicate key", r.stdout)
+        self.assertNotIn("SECRETNAME", r.stdout)
+
+    def test_gen_secrets_handles_crlf_and_comment_only_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "c.yml")
+            with open(cfg, "wb") as f:
+                f.write(b"settings:\r\n  jwt_secret: # note\r\n  data_encryption_key: 000000000000000000000000000abcde\r\n  keep: 1\r\n")
+            r = subprocess.run(["bash", os.path.join(HERE, "gen_secrets.sh"), cfg], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            data = open(cfg, "rb").read()
+            lines = data.split(b"\r\n")
+            self.assertRegex(lines[1].decode(), r"^  jwt_secret: [A-Za-z0-9]{40,}$")
+            self.assertRegex(lines[2].decode(), r"^  data_encryption_key: [0-9a-f]{64}$")
+            self.assertEqual(lines[3], b"  keep: 1")
+            self.assertNotIn(b"\n", data.replace(b"\r\n", b""))   # no mixed line endings
+
+
+@unittest.skipUnless(os.path.exists(UP_CFG) and os.path.exists(UP_CMP), "upstream example files not found (run inside the repo)")
+class InitProjectRound2(InitProject):
+    def raw(self, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(HERE, "init_project.py"), "--dir", self.d.name, *args],
+                              capture_output=True, text=True)
+
+    def test_trailing_newline_and_overlong_values_rejected(self):
+        base = ["--env", "test", "--callback-host", "https://hub.example.com", "--admin-account", "admin@example.com"]
+        for flag, bad in (("--admin-account", "a@b.com\n"), ("--callback-host", "https://h.example.com\n"),
+                          ("--image-tag", "x\n"), ("--callback-host", "https://" + "a" * 400 + ".com")):
+            args = list(base)
+            if flag == "--image-tag":
+                args += [flag, bad]
+            else:
+                args[args.index(flag) + 1] = bad
+            r = self.raw(*args)
+            self.assertNotEqual(r.returncode, 0, (flag, bad[:20]))
+            self.assertFalse(os.path.exists(os.path.join(self.d.name, "config.yml")))
+
+    def test_prod_rejects_floating_tag(self):
+        r = self.raw("--env", "prod", "--callback-host", "https://hub.example.com", "--admin-account", "a@b.co",
+                     "--frontend-url", "https://hub.example.com", "--image-tag", "latest")
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_force_with_existing_db_directory_warns(self):
+        args = ["--env", "test", "--callback-host", "https://hub.example.com", "--admin-account", "a@b.co", "--platform", "none"]
+        self.assertEqual(self.raw(*args).returncode, 0)
+        os.mkdir(os.path.join(self.d.name, "db"))
+        r = self.raw(*args, "--force")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("existing ./db", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
