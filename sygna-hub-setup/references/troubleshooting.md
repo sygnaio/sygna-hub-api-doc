@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with: `docker compose ps`, `docker compose logs --tail=200 backend`, then `bash scripts/healthcheck.sh`. Do not paste logs that contain secrets into chats or tickets; redact first.
+Start with: `docker compose ps`, `docker compose logs --tail=200 backend`, then `bash $SKILL_DIR/scripts/healthcheck.sh`. Do not paste logs that contain secrets into chats or tickets; redact first.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|

@@ -30,7 +30,7 @@ Start from the latest `upstream/docker-compose.yml` (see `scripts/fetch_latest.s
 ```
 docker compose up -d
 docker compose ps
-bash scripts/healthcheck.sh --backend http://localhost:8080/v1 --frontend http://localhost:8000
+bash $SKILL_DIR/scripts/healthcheck.sh --backend http://localhost:8080/v1 --frontend http://localhost:8000
 docker compose logs -f backend      # first start applies DB migrations; wait for it
 ```
 Then open the console, log in with `admin_account` / `admin_password`.

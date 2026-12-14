@@ -3,9 +3,9 @@
 A navigation guide: what exists, what it is for, and in which order you call things. Source of truth is `swagger.yaml` (latest on GitHub master). Get full request/response schemas with:
 
 ```
-python3 -I scripts/swagger_lookup.py list
-python3 -I scripts/swagger_lookup.py search txid
-python3 -I scripts/swagger_lookup.py /transactions/txid patch      # needs: pip install pyyaml
+python3 -I $SKILL_DIR/scripts/swagger_lookup.py list
+python3 -I $SKILL_DIR/scripts/swagger_lookup.py search txid
+python3 -I $SKILL_DIR/scripts/swagger_lookup.py /transactions/txid patch      # needs: pip install pyyaml
 ```
 This page was written from swagger 1.43.0. The swagger file can lag behind the released Hub image (`fetch_latest.sh` and `swagger_lookup.py` print both versions), so newer endpoints may be missing from both.
 

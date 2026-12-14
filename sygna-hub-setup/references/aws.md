@@ -30,7 +30,7 @@ Deploying creates billable resources (RDS, ALB, Fargate, NAT if you add one). De
 1. Read the stack **Outputs**: `LoadBalancerDnsName`, `ConsoleUrl`, `CallbackHost`, `DataEncryptionKeySecretArn`.
 2. Create DNS records (CNAME or Route 53 alias) from both hostnames to `LoadBalancerDnsName`.
 3. **Back up `data_encryption_key`**: read the secret named in `DataEncryptionKeySecretArn` and store it in your vault. It is retained when the stack is deleted, but it cannot be regenerated.
-4. Verify: `bash scripts/healthcheck.sh --backend https://<BackendDomain>/v1 --frontend https://<FrontendDomain> --callback https://<BackendDomain>`
+4. Verify: `bash $SKILL_DIR/scripts/healthcheck.sh --backend https://<BackendDomain>/v1 --frontend https://<FrontendDomain> --callback https://<BackendDomain>`
 5. Log in to the console with `AdminAccount` / `AdminPassword`. Then run `references/production-checklist.md` (AWS extras).
 
 ## What the template configures

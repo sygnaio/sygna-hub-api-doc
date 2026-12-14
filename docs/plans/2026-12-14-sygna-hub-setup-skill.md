@@ -188,3 +188,4 @@ sequenceDiagram
 - 2026-12-14 — `/rollback` marked destructive: swagger shows it returns DB migration versions and `PUT` takes `{version}`; the upstream description ("encrypted credentials") appears copy-pasted, so the doc states the behaviour is inferred.
 - 2026-12-14 — A local run on an Apple Silicon machine found first-run traps now documented in `troubleshooting.md`: images are amd64-only, published-port conflicts, corporate TLS inspection breaking license validation, and a WAF block page from the license endpoint. A full start-up (health check, console login) was not verified in that environment.
 - 2026-12-14 — Fixed `healthcheck.sh` printing `000000` on connection failure.
+- 2026-12-14 — Fixed SKILL.md script paths: `scripts/` etc. are relative to the skill directory, so commands now use `$SKILL_DIR`; added preflight checks for ARM, port conflicts and license endpoint reachability.

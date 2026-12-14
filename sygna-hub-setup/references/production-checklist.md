@@ -3,7 +3,7 @@
 Walk through this with the user before going live. Tick items only when verified, and say what you could not verify.
 
 ## Secrets and access
-- [ ] No example values remain (`p@ssWord0`, all-zero license key, `<placeholders>`): `python3 -I scripts/validate_config.py config.yml` passes.
+- [ ] No example values remain (`p@ssWord0`, all-zero license key, `<placeholders>`): `python3 -I $SKILL_DIR/scripts/validate_config.py config.yml` passes.
 - [ ] `config.yml` is not in git and has restrictive permissions (`chmod 600`); on AWS, secrets live in Secrets Manager, not in plain-text task definitions.
 - [ ] `data_encryption_key` is backed up in a password manager or secrets vault, separately from the database backup.
 - [ ] Admin password is strong and unique; create named console users instead of sharing the admin account; deactivate unused ones (`PATCH /users`).
@@ -11,7 +11,7 @@ Walk through this with the user before going live. Tick items only when verified
 
 ## Network and TLS
 - [ ] `callback_host`, `frontend.url`, `webhook_url` and every `allow_origins` entry are **https** with a valid certificate.
-- [ ] Sygna Bridge can reach `callback_host` from the internet: `bash scripts/healthcheck.sh --callback https://<callback_host> ...`. If you use IP allow-listing or a WAF, allow Sygna's callbacks (ask Sygna for source addresses).
+- [ ] Sygna Bridge can reach `callback_host` from the internet: `bash $SKILL_DIR/scripts/healthcheck.sh --callback https://<callback_host> ...`. If you use IP allow-listing or a WAF, allow Sygna's callbacks (ask Sygna for source addresses).
 - [ ] TLS is 1.2 or higher only (not the upstream sample's `TLSv1 TLSv1.1`).
 - [ ] The database port is not exposed to the internet (bind to localhost / private subnet only).
 - [ ] Only 443 (and 80 for redirect) are public on the load balancer / proxy.
