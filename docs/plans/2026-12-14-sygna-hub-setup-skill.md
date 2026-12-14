@@ -84,7 +84,7 @@ sygna-hub-setup/
 
 ### Alternative C: bash + `yq`/`jq` for all scripts, or Python requiring PyYAML
 - **What**: simpler parsing via external tools.
-- **Why not**: forces installs on the customer. Chosen mix is bash/curl/openssl (preinstalled) and stdlib Python, using except `swagger_lookup.py`, which needs PyYAML because `swagger.json` on master is stale (1.23.0 vs yaml 1.43.0).
+- **Why not**: forces installs on the customer. Chosen mix is bash/curl/openssl (preinstalled) and stdlib Python, except `swagger_lookup.py`, which needs PyYAML because `swagger.json` on master is stale (1.23.0 vs yaml 1.43.0).
 
 ### Alternative D: hard-code the docs into the skill
 - **What**: copy config fields and endpoints into references.
@@ -132,11 +132,11 @@ sequenceDiagram
 - **Depends on**: none
 - **Merge order**: 1st
 - **Commits** (checked = committed; kept commit-sized so the PR is reviewable commit by commit):
-  - [ ] `feat(skill): add sygna-hub-setup SKILL.md and folder skeleton`
+  - [x] `feat(skill): add sygna-hub-setup SKILL.md and folder skeleton`
   - [x] `feat(skill): add fetch_latest, gen_secrets and healthcheck scripts`
   - [x] `feat(skill): add validate_config.py with default/placeholder and https checks`
-  - [ ] `docs(skill): add config-fields, docker-compose and optional-features references`
-  - [ ] `docs(skill): add production-checklist and troubleshooting references`
+  - [x] `docs(skill): add config-fields, docker-compose and optional-features references`
+  - [x] `docs(skill): add production-checklist and troubleshooting references`
   - [ ] `feat(skill): add CloudFormation template and aws reference`
   - [ ] `feat(skill): add api-endpoints reference and swagger_lookup.py`
   - [ ] `docs: document sygna-hub-setup skill usage in README`
