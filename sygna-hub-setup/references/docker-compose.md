@@ -24,6 +24,8 @@ Start from the latest `upstream/docker-compose.yml` (see `scripts/fetch_latest.s
 5. **CORS**: `config.yml` `server.allow_origins` must contain the console's origin, e.g. `http://localhost:8000` for local testing.
 
 ## Start and check
+> **Side effect:** on start-up Hub registers `callback_host` as the callback URLs of your VASP on the Sygna server (and again after a restart if it changed). Do not start a trial copy with a placeholder `callback_host` against a VASP you care about; use the real value, or a VASP code made for testing.
+
 ```
 docker compose up -d
 docker compose ps

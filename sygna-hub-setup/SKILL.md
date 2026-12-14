@@ -57,6 +57,8 @@ python3 -I scripts/validate_config.py ./sygna-hub/config.yml
 Fix every ERROR with the user. Explain each WARN and decide together. Do not start Hub while errors remain.
 
 ### 5. Start and verify
+**Warn the user before the first start:** when Hub starts it registers `callback_host` as the callback URLs of the VASP (`vasp_code`) on the Sygna server. Starting a test copy with a throwaway or localhost-like `callback_host` overwrites the callback URLs of that VASP in that Sygna environment. Get an explicit yes first, and use the real `callback_host` you intend to keep.
+
 Local:
 ```
 docker compose -f ./sygna-hub/docker-compose.yml up -d
