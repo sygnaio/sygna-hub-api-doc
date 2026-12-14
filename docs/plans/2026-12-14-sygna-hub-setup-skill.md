@@ -137,7 +137,7 @@ sequenceDiagram
   - [x] `feat(skill): add validate_config.py with default/placeholder and https checks`
   - [x] `docs(skill): add config-fields, docker-compose and optional-features references`
   - [x] `docs(skill): add production-checklist and troubleshooting references`
-  - [ ] `feat(skill): add CloudFormation template and aws reference`
+  - [x] `feat(skill): add CloudFormation template and aws reference`
   - [ ] `feat(skill): add api-endpoints reference and swagger_lookup.py`
   - [ ] `docs: document sygna-hub-setup skill usage in README`
 
@@ -163,7 +163,7 @@ sequenceDiagram
 
 - [ ] PR merged to master of `sygnaio/sygna-hub-api-doc`
 - [x] `validate_config.py` and `swagger_lookup.py` unit tests pass
-- [ ] `shellcheck` and `cfn-lint` clean
+- [x] `shellcheck` and `cfn-lint` clean
 - [ ] Local E2E run succeeded with the dev test key: Hub healthy, console login works
 - [ ] `validate_config.py` rejects the untouched `config.example.yml`
 - [ ] No secret value appears in any committed file, script output, or log
@@ -184,3 +184,4 @@ sequenceDiagram
 - 2026-12-14 — Acceptance scope: local only; AWS and callback verified by the user in a real environment.
 - 2026-12-14 — Single PR requested by user, overriding the ≤200-line guideline.
 - 2026-12-14 — License keys are only ever typed by the user into their own `config.yml`; the skill and its scripts never read, print or store them.
+- 2026-12-14 — CloudFormation backend env vars limited to names present in upstream `docker-compose.aws.override.yml`; `frontend.url`, email `encryption_mode`, Google login and `work_type` have no known env var, documented as limits in `aws.md` rather than guessed.
