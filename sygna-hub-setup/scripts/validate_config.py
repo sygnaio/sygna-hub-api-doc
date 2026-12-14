@@ -203,7 +203,13 @@ def validate(cfg):
         warn("server.cookie_domain is not required since Hub 1.17.0 and is being deprecated - you can remove it")
 
     # frontend / email ---------------------------------------------------------------
-    check_https("frontend.url", s("frontend", "url"), required=False)
+    furl = s("frontend", "url")
+    check_https("frontend.url", furl, required=False)
+    origins = get("server", "allow_origins")
+    if get("server", "enable_cors") is True and isinstance(origins, list) and furl and not placeholder(furl):
+        norm = lambda u: str(u).rstrip("/")
+        if norm(furl) not in [norm(o) for o in origins]:
+            warn("frontend.url is not listed in server.allow_origins: the console will be blocked by CORS if it is served from that origin")
 
     email = cfg.get("email_service")
     if isinstance(email, dict):

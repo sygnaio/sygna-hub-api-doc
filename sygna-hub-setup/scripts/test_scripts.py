@@ -80,6 +80,14 @@ class ValidateConfig(unittest.TestCase):
         e = errors(run(GOOD, {"Str0ng!pass": "weakpass"}))
         self.assertTrue(any("admin_password" in m for m in e))
 
+    def test_frontend_url_not_in_allow_origins_warns(self):
+        f = run(GOOD, {"url: https://hub.example.com": "url: https://other.example.com"})
+        self.assertTrue(any(lvl == "WARN" and "allow_origins" in m for lvl, m in f))
+
+    def test_matching_frontend_url_no_cors_warning(self):
+        f = run(GOOD)
+        self.assertFalse(any("not listed in server.allow_origins" in m for lvl, m in f))
+
     def test_trisa_block_warns(self):
         f = run(GOOD + "trisa_server:\n  url: http://trisa:80\n")
         self.assertTrue(any(lvl == "WARN" and "trisa_server" in m for lvl, m in f))

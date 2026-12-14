@@ -1,6 +1,6 @@
 # Local / single-host deployment with docker-compose
 
-Start from the latest `upstream/docker-compose.yml` (see `scripts/fetch_latest.sh`). Upstream ships `version: "2.1"` and commented-out optional services; modern Docker Compose ignores the `version` key, so you can leave it or delete it.
+Start from the latest `upstream/docker-compose.yml` (see `scripts/fetch_latest.sh`). Upstream ships `version: "2.1"` and commented-out optional services; modern Docker Compose ignores the `version` key and warns that it is obsolete, so delete that line.
 
 ## Services you keep
 
@@ -17,14 +17,16 @@ Start from the latest `upstream/docker-compose.yml` (see `scripts/fetch_latest.s
 1. **Image tags**: Sygna TEST/dev licenses -> `latest-beta` or `X.Y.Z-beta.N`; production -> pinned `X.Y.Z` (or `latest`). Use the same version for backend and frontend. Tags are listed on Docker Hub (`sygna/sygna-hub`, `sygna/sygna-hub-console`); `fetch_latest.sh` prints the latest.
 2. **Apple Silicon / ARM hosts**: the Sygna images are `linux/amd64` only. Add `platform: linux/amd64` under `backend` and `frontend` (runs emulated in Docker Desktop).
 3. **Database password**: replace the example `POSTGRES_PASSWORD=p@ssWord0` and make `db.password` in `config.yml` identical. `POSTGRES_USER` / `POSTGRES_DB` must match `db.user` / `db.name`. In `config.yml`, `db.host` is the service name `postgres`.
-4. **Port exposure**: the example publishes Postgres on `127.0.0.1:5432` only; keep it bound to localhost or remove the `ports` entry.
+4. **Port exposure**: the backend reaches Postgres over the compose network by service name, so **remove the `ports` entry of `postgres`**. Upstream publishes `127.0.0.1:5432`, which collides with any Postgres already on the machine. Keep a localhost-only mapping only if you need to connect from the host. If 8000/8080 are taken, publish Hub on other ports (e.g. `18000:80`, `18080:8080`) and update `BACKEND_API_URL`, `server.allow_origins` (the console's new origin, e.g. `http://localhost:18000`) and `frontend.url`.
 5. **Frontend environment**:
    - `BACKEND_API_URL` = the backend URL **including `/v1`**, as the *browser* will reach it (e.g. `http://localhost:8080/v1` locally; `https://hub-api.example.com/v1` in production).
    - `REOWN_PROJECT_ID` (optional): needed only for the WalletConnect QR code used by private-wallet ownership validation.
    - `GOOGLE_SSO_CLIENT_ID` (optional): only for Google login.
-6. **CORS**: `config.yml` `server.allow_origins` must contain the console's origin, e.g. `http://localhost:8000` for local testing.
+6. **CORS**: `config.yml` `server.allow_origins` must contain the console's origin, e.g. `http://localhost:8000` for local testing, and `frontend.url` should be the same origin.
 
-## Start and check
+## Check, then start
+Syntax-check first: `docker compose config -q`.
+
 > **Side effect:** on start-up Hub registers `callback_host` as the callback URLs of your VASP on the Sygna server (and again after a restart if it changed). Do not start a trial copy with a placeholder `callback_host` against a VASP you care about; use the real value, or a VASP code made for testing.
 
 ```

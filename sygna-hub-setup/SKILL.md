@@ -16,7 +16,7 @@ Hub = `sygna/sygna-hub` (backend, API on 8080) + `sygna/sygna-hub-console` (fron
 ```
 SKILL_DIR="<base directory of this skill>"
 ```
-Work files (`config.yml`, `docker-compose.yml`, downloads) go in a project folder the user chooses, `./sygna-hub/` by default. Never write them into `$SKILL_DIR`.
+Work files (`config.yml`, `docker-compose.yml`, downloads) go in a project folder the user chooses, `./sygna-hub/` by default. Never write them into `$SKILL_DIR`. Use paths like `./sygna-hub/config.yml` from the user's working directory; do not `cd` into the project folder (a `cd` followed by a write is blocked in some permission modes).
 
 ## Ground rules
 
@@ -33,7 +33,7 @@ Work files (`config.yml`, `docker-compose.yml`, downloads) go in a project folde
 - `docker --version`, `docker compose version` (v2 plugin; `docker-compose` v1 also works), `python3 --version`, `curl`, `openssl`.
 - Check that ports 8000 and 8080 are free (`lsof -nP -iTCP:8000 -iTCP:8080 -sTCP:LISTEN`; also `docker ps`). If something else uses them, do not stop it: publish Hub on other ports (for example 18080) and adjust `BACKEND_API_URL` and health-check URLs.
 - Check the CPU architecture (`uname -m`). Sygna images are `linux/amd64`; on `arm64` (Apple Silicon) add `platform: linux/amd64` to `backend` and `frontend`.
-- Check whether outbound HTTPS to `api.test-hub.sygna.io` (TEST) works from the machine (a corporate TLS-inspecting proxy or WAF block makes license validation fail; see `references/troubleshooting.md`).
+- Check whether outbound HTTPS to `api.test-hub.sygna.io` (TEST) works from the machine (a corporate TLS-inspecting proxy or WAF block makes license validation fail; see `references/troubleshooting.md`). Do not judge by the status code alone: `curl -s https://api.test-hub.sygna.io/ | head -c 300` returning an HTML page titled "Attention Required! | Cloudflare" means your IP is blocked.
 - If the user already has a `config.yml` or a running Hub, stop and ask whether to reuse, update, or start fresh.
 
 ### 2. Interview (ask only what is needed, in one or two messages)
@@ -55,15 +55,16 @@ This downloads `config.example.yml`, `docker-compose.yml`, `nginx.conf`, `swagge
 
 Create `./sygna-hub/config.yml` from `upstream/config.example.yml`:
 - Fill non-secret fields from the interview (`vasp_code` from the user, URLs, DB, admin account). Field meanings and traps: `references/config-fields.md`.
-- Remove the commented `trisa_server` / `shyft_server` blocks and any `cookie_domain` / `tls_support` lines.
+- Remove the commented `trisa_server` / `shyft_server` blocks and any `cookie_domain` / `tls_support` lines. **Keep** the other sections (`email_service`, `webhook_url`, ...) from the example even if unused: set unused values empty or leave the placeholder rather than deleting whole sections (the backend loading a config without them is untested). A local test run loaded `webhook_url: ""` fine.
 - Run `bash "$SKILL_DIR/scripts/gen_secrets.sh" ./sygna-hub/config.yml`.
 - Tell the user to open `config.yml` themselves and set `license_key` and any SMTP password. **Do not ask them to paste these.**
 
-Build `./sygna-hub/docker-compose.yml` from the upstream file, following `references/docker-compose.md` (image tags, DB container password equal to `db.password`, remove TRISA/Shyft sections, optional nginx).
+Build `./sygna-hub/docker-compose.yml` from the upstream file, following `references/docker-compose.md` (image tags, `platform` on ARM, DB container password equal to `db.password` (generate one randomly and write it to both files without printing it), no published DB port, remove the `version` line and TRISA/Shyft sections, optional nginx). If you change the published port of the console, update `server.allow_origins` and `frontend.url` to the new origin; if you change the backend port, update `BACKEND_API_URL` and the health-check URL.
 
 ### 4. Validate (must pass before starting)
 ```
 python3 -I "$SKILL_DIR/scripts/validate_config.py" ./sygna-hub/config.yml
+docker compose -f ./sygna-hub/docker-compose.yml config -q     # syntax check of the compose file
 ```
 Fix every ERROR with the user. Explain each WARN and decide together. Do not start Hub while errors remain.
 
