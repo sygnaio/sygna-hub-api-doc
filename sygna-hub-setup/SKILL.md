@@ -53,13 +53,18 @@ bash "$SKILL_DIR/scripts/fetch_latest.sh" ./sygna-hub
 ```
 This downloads `config.example.yml`, `docker-compose.yml`, `nginx.conf`, `swagger.yaml` into `./sygna-hub/upstream/` and prints the latest image tags.
 
-Create `./sygna-hub/config.yml` from `upstream/config.example.yml`:
-- Fill non-secret fields from the interview (`vasp_code` from the user, URLs, DB, admin account). Field meanings and traps: `references/config-fields.md`.
-- Remove the commented `trisa_server` / `shyft_server` blocks and any `cookie_domain` / `tls_support` lines. **Keep** the other sections (`email_service`, `webhook_url`, ...) from the example even if unused: set unused values empty or leave the placeholder rather than deleting whole sections (the backend loading a config without them is untested). A local test run loaded `webhook_url: ""` fine.
-- Run `bash "$SKILL_DIR/scripts/gen_secrets.sh" ./sygna-hub/config.yml`.
-- Tell the user to open `config.yml` themselves and set `license_key` and any SMTP password. **Do not ask them to paste these.**
-
-Build `./sygna-hub/docker-compose.yml` from the upstream file, following `references/docker-compose.md` (image tags, `platform` on ARM, DB container password equal to `db.password` (generate one randomly and write it to both files without printing it), no published DB port, remove the `version` line and TRISA/Shyft sections, optional nginx). If you change the published port of the console, update `server.allow_origins` and `frontend.url` to the new origin; if you change the backend port, update `BACKEND_API_URL` and the health-check URL.
+Generate both files in one step (random DB and admin passwords are written to **both** files consistently and never printed):
+```
+python3 -I "$SKILL_DIR/scripts/init_project.py" --dir ./sygna-hub \
+  --env test|prod --callback-host https://<public backend url> --admin-account <email> \
+  [--console-port 8000] [--backend-port 8080] [--frontend-url <console url>]
+bash "$SKILL_DIR/scripts/gen_secrets.sh" ./sygna-hub/config.yml
+```
+- `--env test` uses `latest-beta` images (Sygna TEST/dev licenses); `--env prod` pins the latest stable version (or pass `--image-tag`).
+- It adds `platform: linux/amd64` on ARM machines, removes TRISA/Shyft leftovers, `cookie_domain`, the obsolete compose `version` and the published DB port, and keeps ports, `allow_origins`, `frontend.url` and `BACKEND_API_URL` consistent.
+- It leaves `license_key` and `vasp_code` **empty**. Tell the user to open `./sygna-hub/config.yml` themselves and fill those two (and any SMTP password). **Do not ask them to paste these.** The admin password is in `settings.admin_password`.
+- It refuses to overwrite existing files without `--force`, and **stops without writing anything** if the upstream files no longer have the expected format. In that case edit by hand: field meanings and traps are in `references/config-fields.md`, compose edits in `references/docker-compose.md`. Keep unused sections (`email_service`, `webhook_url`, ...) rather than deleting them whole.
+- Optional features (nginx/SSL, MySQL or an existing database, Email Protocol, Google login) are not handled by the script; add them by hand afterwards following the references.
 
 ### 4. Validate (must pass before starting)
 ```
@@ -100,6 +105,7 @@ Walk through `references/production-checklist.md` and tick items off with the us
 | Script | Purpose |
 |---|---|
 | `scripts/fetch_latest.sh [DIR]` | download latest upstream files, show latest image tags |
+| `scripts/init_project.py` | create `config.yml` and `docker-compose.yml` from the upstream files, consistently |
 | `scripts/gen_secrets.sh CONFIG` | generate `jwt_secret` and `data_encryption_key` locally, never printed |
 | `scripts/validate_config.py CONFIG` | reject placeholders/defaults, check hex, https, password rules |
 | `scripts/healthcheck.sh` | backend, frontend, optional public callback reachability |

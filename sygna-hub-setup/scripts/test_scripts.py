@@ -178,5 +178,110 @@ class GenSecrets(unittest.TestCase):
             self.assertEqual(open(cfg).read(), text)
 
 
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+UP_CFG = os.path.join(REPO_ROOT, "config.example.yml")
+UP_CMP = os.path.join(REPO_ROOT, "docker-compose.yml")
+
+
+@unittest.skipUnless(os.path.exists(UP_CFG) and os.path.exists(UP_CMP), "upstream example files not found (run inside the repo)")
+class InitProject(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        up = os.path.join(self.d.name, "upstream")
+        os.makedirs(up)
+        for src in (UP_CFG, UP_CMP):
+            with open(src) as f, open(os.path.join(up, os.path.basename(src)), "w") as g:
+                g.write(f.read())
+        with open(os.path.join(up, "versions.txt"), "w") as f:
+            f.write("backend: stable=1.44.1 beta=1.44.1-beta.1\nconsole: stable=1.44.1 beta=1.44.1-beta.1\n")
+
+    def tearDown(self):
+        self.d.cleanup()
+
+    def init(self, *extra, env="test"):
+        return subprocess.run([sys.executable, "-I", os.path.join(HERE, "init_project.py"), "--dir", self.d.name, "--env", env,
+                               "--callback-host", "https://hub.example.com", "--admin-account", "admin@example.com", *extra],
+                              capture_output=True, text=True)
+
+    def read(self, name):
+        with open(os.path.join(self.d.name, name)) as f:
+            return f.read()
+
+    def test_writes_consistent_files_without_printing_secrets(self):
+        r = self.init("--platform", "none")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg, cmp_ = self.read("config.yml"), self.read("docker-compose.yml")
+        dbpw = re.search(r"(?ms)^db:.*?^\s+password:\s*(\S+)", cfg).group(1)
+        adminpw = re.search(r"admin_password:\s*(\S+)", cfg).group(1)
+        self.assertIn("POSTGRES_PASSWORD=" + dbpw, cmp_)
+        self.assertNotIn(dbpw, r.stdout + r.stderr)
+        self.assertNotIn(adminpw, r.stdout + r.stderr)
+        self.assertEqual(oct(os.stat(os.path.join(self.d.name, "config.yml")).st_mode & 0o777), "0o600")
+
+    def test_generated_config_only_needs_registration_fields(self):
+        self.assertEqual(self.init().returncode, 0)
+        cfg = os.path.join(self.d.name, "config.yml")
+        subprocess.run(["bash", os.path.join(HERE, "gen_secrets.sh"), cfg], capture_output=True, text=True, check=True)
+        errs = errors(vc.validate(vc.load(cfg)))
+        self.assertEqual(len(errs), 2, errs)
+        self.assertTrue(any("license_key" in m for m in errs))
+        self.assertTrue(any("vasp_code" in m for m in errs))
+
+    def test_removes_out_of_scope_and_obsolete_items(self):
+        self.assertEqual(self.init().returncode, 0)
+        cfg, cmp_ = self.read("config.yml"), self.read("docker-compose.yml")
+        for text in (cfg, cmp_):
+            self.assertNotRegex(text.lower(), r"trisa|shyft")
+        self.assertNotIn("cookie_domain", cfg)
+        self.assertNotRegex(cmp_, r"(?m)^version:")
+        self.assertNotIn("5432:5432", cmp_)
+        self.assertNotIn("REOWN_PROJECT_ID=", cmp_)
+
+    def test_ports_and_origins_are_consistent(self):
+        self.assertEqual(self.init("--console-port", "18000", "--backend-port", "18080").returncode, 0)
+        cfg, cmp_ = self.read("config.yml"), self.read("docker-compose.yml")
+        self.assertIn("- 18000:80", cmp_)
+        self.assertIn("- 18080:8080", cmp_)
+        self.assertIn("BACKEND_API_URL=http://localhost:18080/v1", cmp_)
+        self.assertIn("- http://localhost:18000", cfg)
+        self.assertIn("url: http://localhost:18000", cfg)
+        self.assertFalse(any("not listed in server.allow_origins" in m for lvl, m in vc.validate(vc.load(os.path.join(self.d.name, "config.yml")))))
+
+    def test_image_tags_and_platform(self):
+        self.assertEqual(self.init("--platform", "linux/amd64").returncode, 0)
+        cmp_ = self.read("docker-compose.yml")
+        self.assertIn("image: sygna/sygna-hub:latest-beta", cmp_)
+        self.assertIn("image: sygna/sygna-hub-console:latest-beta", cmp_)
+        self.assertEqual(cmp_.count("platform: linux/amd64"), 2)
+        os.remove(os.path.join(self.d.name, "config.yml"))
+        os.remove(os.path.join(self.d.name, "docker-compose.yml"))
+        self.assertEqual(self.init("--platform", "none", env="prod").returncode, 0)
+        cmp_ = self.read("docker-compose.yml")
+        self.assertIn("image: sygna/sygna-hub:1.44.1", cmp_)
+        self.assertNotIn("platform:", cmp_)
+
+    def test_refuses_overwrite_without_force(self):
+        self.assertEqual(self.init().returncode, 0)
+        first = self.read("config.yml")
+        r = self.init()
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.read("config.yml"), first)
+        self.assertEqual(self.init("--force").returncode, 0)
+
+    def test_stops_when_upstream_format_changed(self):
+        path = os.path.join(self.d.name, "upstream", "docker-compose.yml")
+        text = open(path).read().replace("Add this service if you want to use TRISA", "renamed marker")
+        open(path, "w").write(text)
+        r = self.init()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Nothing was written", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.d.name, "config.yml")))
+
+    def test_rejects_http_callback_host(self):
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "init_project.py"), "--dir", self.d.name, "--env", "test",
+                            "--callback-host", "http://hub.example.com", "--admin-account", "a@b.co"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
