@@ -36,7 +36,7 @@ jobs:
             ${{ runner.os }}-${{ env.prefix }}-
 
       - name: Setup Node.js
-        uses: actions/setup-node@main
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
           registry-url: "https://npm.pkg.github.com"
@@ -60,7 +60,7 @@ jobs:
           cp -r ./sygna-hub-configurator/dist/spa ./deploy/configurator
 
       - name: Push to gh-pages branch
-        uses: peaceiris/actions-gh-pages@v4
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
         with:
           publish_branch: gh-pages
           github_token: ${{ secrets.GITHUB_TOKEN }}
