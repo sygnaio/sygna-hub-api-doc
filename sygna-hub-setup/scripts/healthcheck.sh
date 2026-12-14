@@ -25,7 +25,10 @@ done
 command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required" >&2; exit 2; }
 
 fail=0
-code_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null || echo 000; }
+code_of() { # prints the HTTP status, or 000 when the connection fails (curl already prints 000)
+  local c; c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || true
+  echo "${c:-000}"
+}
 
 wait_for() { # $1=label $2=url
   local end=$((SECONDS + WAIT)) code
