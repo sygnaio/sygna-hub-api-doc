@@ -5,7 +5,8 @@ Usage:
   init_project.py --env {test,prod} --callback-host https://hub.example.com \\
                   --admin-account admin@example.com [--dir ./sygna-hub]
                   [--console-port 8000] [--backend-port 8080] [--frontend-url URL]
-                  [--image-tag TAG] [--platform {auto,linux/amd64,none}] [--force]
+                  [--backend-api-url URL] [--image-tag TAG]
+                  [--platform {auto,linux/amd64,none}] [--force]
 
 Reads  DIR/upstream/config.example.yml and DIR/upstream/docker-compose.yml
        (download them first with fetch_latest.sh).
@@ -18,6 +19,11 @@ What it does
   * Adds `platform: linux/amd64` on ARM machines (Sygna images are amd64 only).
   * Removes TRISA/Shyft leftovers, cookie_domain, the obsolete compose `version`, the published DB port.
   * Applies the console/backend ports consistently (allow_origins, frontend.url, BACKEND_API_URL).
+    --env prod requires --frontend-url (https); BACKEND_API_URL then defaults to <callback-host>/v1.
+  * Validates every value strictly before writing (no newlines, quotes, '#', spaces), so values
+    cannot inject extra YAML keys.
+  * Writes both files atomically (mode 600 temp files, then rename) and scans the generated
+    compose file for risky settings (privileged, host networking, docker.sock, unknown images).
   * Leaves license_key and vasp_code EMPTY: you type them into config.yml yourself.
   * jwt_secret and data_encryption_key are generated afterwards by gen_secrets.sh.
 
@@ -34,6 +40,9 @@ import string
 import sys
 
 ALNUM = string.ascii_letters + string.digits
+EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$")
+URL_RE = re.compile(r"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\d{1,5})?(/[A-Za-z0-9._~/-]*)?$")
+TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 class InitError(Exception):
@@ -85,10 +94,6 @@ def remove_key(lines, key, required=False):
         start -= 1
     del lines[start:idx + 1]
     return True
-
-
-def quoted(v):
-    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 # --------------------------------------------------------------------- generators
@@ -189,7 +194,7 @@ def build_compose(text, a, db_password, db_user, db_name, tags, platform_line):
     set_port(lines, s, e, r"^      -\s+\d+:80\s*$", f"      - {a.console_port}:80")
     for i in range(s, e):
         if re.match(r"^\s+-\s+BACKEND_API_URL=", lines[i]):
-            lines[i] = re.sub(r"(BACKEND_API_URL=).*", rf"\g<1>http://localhost:{a.backend_port}/v1", lines[i])
+            lines[i] = re.sub(r"(BACKEND_API_URL=).*", lambda m: m.group(1) + a.backend_api_url, lines[i])
             break
     else:
         raise InitError("BACKEND_API_URL not found in the frontend service")
@@ -239,9 +244,51 @@ def read_tags(upstream_dir, env, override):
         if m and m.group(1) != "unknown":
             tags[key] = m.group(1)
         else:
-            tags[key] = "latest"
-            notes.append(f"could not determine a stable {key} version; using 'latest'. Pin an X.Y.Z tag for production.")
+            raise InitError(f"could not determine the latest stable {key} version (see upstream/versions.txt). "
+                            "Pass --image-tag X.Y.Z explicitly; production should not use a floating tag.")
     return tags, notes
+
+
+def risky_compose(text):
+    """Warn about settings in the generated compose file that give a container extra power."""
+    findings = []
+    for pat, why in ((r"(?m)^\s+privileged:\s*true", "privileged container"),
+                     (r"(?m)^\s+network_mode:\s*[\"']?host", "host networking"),
+                     (r"(?m)^\s+pid:\s*[\"']?host", "host PID namespace"),
+                     (r"(?m)^\s+cap_add:", "added Linux capabilities"),
+                     (r"(?m)^\s+devices:", "host devices"),
+                     (r"docker\.sock", "Docker socket mount"),
+                     (r"(?m)^\s+-\s*[\"']?(/|~|\.\./)[^:\s]*:[^\s]*", "bind mount outside the project folder")):
+        if re.search(pat, text):
+            findings.append(why)
+    for m in re.finditer(r"(?m)^\s+image:\s*(\S+)", text):
+        img = m.group(1)
+        if not re.match(r"^(sygna/sygna-hub(-console)?|postgres|mysql|nginx):", img):
+            findings.append(f"unexpected image {img}")
+    return findings
+
+
+def write_atomically(files):
+    """files: list of (path, content). Write all temp files first (mode 600), then rename."""
+    temps = []
+    try:
+        for path, content in files:
+            if os.path.islink(path):
+                raise InitError(f"{path} is a symlink; refusing to write through it")
+            tmp = f"{path}.tmp{os.getpid()}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            temps.append((tmp, path))
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+        for tmp, path in temps:
+            os.replace(tmp, path)
+        temps = []
+    finally:
+        for tmp, _ in temps:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 # ------------------------------------------------------------------------- main
@@ -254,19 +301,32 @@ def parse(argv):
     p.add_argument("--console-port", type=int, default=8000)
     p.add_argument("--backend-port", type=int, default=8080)
     p.add_argument("--frontend-url")
+    p.add_argument("--backend-api-url", help="URL the browser uses to reach the API, including /v1")
     p.add_argument("--image-tag")
     p.add_argument("--platform", choices=("auto", "linux/amd64", "none"), default="auto")
     p.add_argument("--force", action="store_true")
     a = p.parse_args(argv)
-    if not a.callback_host.startswith("https://"):
-        p.error("--callback-host must be an https:// URL (Sygna Bridge calls it)")
     a.callback_host = a.callback_host.rstrip("/")
-    if "@" not in a.admin_account:
-        p.error("--admin-account must be an email address")
+    if not a.callback_host.startswith("https://") or not URL_RE.match(a.callback_host):
+        p.error("--callback-host must be a plain https:// URL without spaces, quotes or '#' (Sygna Bridge calls it)")
+    if not EMAIL_RE.match(a.admin_account):
+        p.error("--admin-account must be a plain email address")
+    if a.image_tag is not None and not TAG_RE.match(a.image_tag):
+        p.error("--image-tag may only contain letters, digits, '.', '_' and '-'")
     for name in ("console_port", "backend_port"):
         if not 0 < getattr(a, name) < 65536:
             p.error(f"--{name.replace('_', '-')} must be a valid port")
+    if a.env == "prod" and not a.frontend_url:
+        p.error("--frontend-url (https public URL of the console) is required with --env prod")
     a.frontend_url = (a.frontend_url or f"http://localhost:{a.console_port}").rstrip("/")
+    if not URL_RE.match(a.frontend_url):
+        p.error("--frontend-url must be a plain http(s) URL without spaces, quotes or '#'")
+    if a.env == "prod" and not a.frontend_url.startswith("https://"):
+        p.error("--frontend-url must be https with --env prod")
+    default_api = a.callback_host + "/v1" if a.env == "prod" else f"http://localhost:{a.backend_port}/v1"
+    a.backend_api_url = (a.backend_api_url or default_api).rstrip("/")
+    if not URL_RE.match(a.backend_api_url):
+        p.error("--backend-api-url must be a plain http(s) URL without spaces, quotes or '#'")
     return a
 
 
@@ -300,11 +360,11 @@ def main(argv):
         print(f"ERROR: {e}\nNothing was written. Upstream format may have changed; edit the files by hand following references/docker-compose.md.")
         return 1
 
-    for path, content in ((cfg_out, config), (cmp_out, compose)):
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.chmod(path, 0o600)
+    try:
+        write_atomically([(cfg_out, config), (cmp_out, compose)])
+    except (InitError, OSError) as e:
+        print(f"ERROR: {e}\nNothing was written.")
+        return 1
 
     print(f"Wrote {cfg_out} and {cmp_out} (mode 600). Passwords were generated and are not shown.")
     print(f"  environment : {a.env}   image tags: backend={tags['backend']} console={tags['console']}")
@@ -313,6 +373,10 @@ def main(argv):
     print("The admin password is stored only in config.yml (settings.admin_password).")
     for n in notes:
         print("NOTE: " + n)
+    risky = risky_compose(compose)
+    if risky:
+        print("WARNING: the generated docker-compose.yml contains: " + "; ".join(risky) +
+              ". Review it with the user before starting; upstream compose files are copied, not audited.")
     print("\nNext: run gen_secrets.sh on config.yml, then YOU edit settings.license_key and settings.vasp_code,")
     print("then run validate_config.py and `docker compose config -q`.")
     return 0

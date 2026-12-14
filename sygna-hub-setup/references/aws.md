@@ -13,18 +13,39 @@ Template: `templates/hub-aws.cfn.yaml`. It creates ECS Fargate services for the 
 
 ## Validate and deploy
 ```
-cfn-lint templates/hub-aws.cfn.yaml        # pip install cfn-lint (optional)
-aws cloudformation deploy \
-  --template-file templates/hub-aws.cfn.yaml \
-  --stack-name sygna-hub \
-  --capabilities CAPABILITY_IAM \
-  --parameter-overrides VpcId=vpc-... SubnetIds=subnet-a,subnet-b \
-      CertificateArn=arn:aws:acm:... FrontendDomain=hub.example.com BackendDomain=hub-api.example.com \
-      VaspCode=... AdminAccount=admin@example.com BackendImageTag=1.44.1 FrontendImageTag=1.44.1
+cfn-lint "$SKILL_DIR/templates/hub-aws.cfn.yaml"     # pip install cfn-lint (optional)
+aws cloudformation validate-template --template-body file://"$SKILL_DIR/templates/hub-aws.cfn.yaml"
 ```
-Pass the secret parameters (`LicenseKey`, `AdminPassword`) by typing them in the CloudFormation console, or via `--parameter-overrides` from your own terminal; avoid shell history (`HISTCONTROL=ignorespace` and a leading space, or use the console). The agent should not run this command with secrets; the user runs the deployment.
+**Create the stack with a parameters file that the user fills in locally** (the agent must not see or write the secret values):
+1. Create `params.json` **outside any git repository** and `chmod 600 params.json`:
+   ```json
+   [
+     {"ParameterKey": "VpcId",            "ParameterValue": "vpc-..."},
+     {"ParameterKey": "SubnetIds",        "ParameterValue": "subnet-aaa,subnet-bbb"},
+     {"ParameterKey": "CertificateArn",   "ParameterValue": "arn:aws:acm:..."},
+     {"ParameterKey": "FrontendDomain",   "ParameterValue": "hub.example.com"},
+     {"ParameterKey": "BackendDomain",    "ParameterValue": "hub-api.example.com"},
+     {"ParameterKey": "ConsoleAllowedCidr", "ParameterValue": "203.0.113.0/24"},
+     {"ParameterKey": "VaspCode",         "ParameterValue": "<from your registration email>"},
+     {"ParameterKey": "AdminAccount",     "ParameterValue": "admin@example.com"},
+     {"ParameterKey": "BackendImageTag",  "ParameterValue": "1.44.1"},
+     {"ParameterKey": "FrontendImageTag", "ParameterValue": "1.44.1"},
+     {"ParameterKey": "LicenseKey",       "ParameterValue": "<user types this in the file>"},
+     {"ParameterKey": "AdminPassword",    "ParameterValue": "<user types this in the file>"}
+   ]
+   ```
+   (Add `EmailHost`, `EmailAccount`, `EmailPassword`, `EmailFromEmail` only if you use email; `EmailPassword` is then required.)
+2. Create the stack (the secrets never appear on the command line):
+   ```
+   aws cloudformation create-stack --stack-name sygna-hub \
+     --template-body file://"$SKILL_DIR/templates/hub-aws.cfn.yaml" \
+     --parameters file://params.json --capabilities CAPABILITY_IAM
+   aws cloudformation wait stack-create-complete --stack-name sygna-hub
+   ```
+3. **Delete `params.json` afterwards.**
+Alternatively use the CloudFormation console: *Create stack -> Upload a template file* and type the parameters in the form (secret parameters are masked).
 
-Deploying creates billable resources (RDS, ALB, Fargate, NAT if you add one). Delete the stack when testing is finished.
+The deployment creates billable resources (RDS, ALB, Fargate). The ECS services use a deployment circuit breaker, so a wrong image tag, license or password rolls back instead of looping for hours.
 
 ## After deploy
 1. Read the stack **Outputs**: `LoadBalancerDnsName`, `ConsoleUrl`, `CallbackHost`, `DataEncryptionKeySecretArn`.
@@ -40,14 +61,18 @@ Deploying creates billable resources (RDS, ALB, Fargate, NAT if you add one). De
 | Console | `sygna/sygna-hub-console:<FrontendImageTag>`, 0.25 vCPU / 0.5 GB, `BACKEND_API_URL=https://<BackendDomain>/v1` |
 | Database | RDS PostgreSQL (`db.t4g.small`, 20 GB gp3, encrypted, not public, 7-day backups, deletion protection, snapshot on delete) |
 | Secrets | DB credentials, JWT secret and `data_encryption_key` are **generated** in Secrets Manager; license key, admin password, SMTP password come from your parameters. Injected as ECS secrets, not plain text. |
-| Load balancer | HTTP -> HTTPS redirect; host-based routing to backend and console; TLS 1.2+ policy |
-| Ingress | `IngressCidr` (default open). Sygna Bridge must reach the backend, so narrow only with Sygna's addresses. |
+| Load balancer | HTTP -> HTTPS redirect; host-based routing to backend and console; TLS 1.2+ policy; invalid HTTP header fields dropped. No WAF and no access logs (add them for production). |
+| Ingress | `IngressCidr` (default open) applies to the load balancer; Sygna Bridge must reach the backend, so narrow it only with Sygna's addresses. `ConsoleAllowedCidr` restricts who can open the **console** (other sources get 404): set it to your office/VPN range. |
 
 Backend settings come from environment variables whose names are taken from upstream `platform/docker-compose.aws.override.yml` (`DB_*`, `ADMIN_*`, `JWT_SECRET`, `DATA_ENCRYPTION_KEY`, `LICENSE_KEY`, `VASP_CODE`, `ALLOW_ORIGINS`, `CALLBACK_HOST`, `EMAIL_*`, ...).
 
 ## Known limits and things to verify
 - **Not deployed or tested end to end.** The template passes `cfn-lint`; it has not been deployed in a real AWS account by the author. Do a trial deployment in a test account first.
 - **Settings without a known env var**: the upstream override file does not list environment variables for `frontend.url` (needed by Email Protocol links), email `encryption_mode`, or Google login. Check the latest upstream config documentation or ask Sygna how to provide these on ECS (for example, via a mounted `config.yml`), and extend the task definition accordingly. Until then, use the default email settings and do not rely on Email Protocol over AWS without verifying it.
+- **Deleting the stack**: the database has deletion protection. Disable it (`aws rds modify-db-instance --no-deletion-protection ...`) before `delete-stack`. On delete, a final DB snapshot is taken and the DB secret, the data-encryption-key secret and the log group are **retained** (delete them yourself when no longer needed).
+- **Subnets**: `SubnetIds` must belong to `VpcId` and span two Availability Zones; the template does not check this. For private subnets with a NAT gateway, adapt the template (the database already is not publicly accessible).
+- **Health check**: the target groups check `GET /v1/` (the endpoint swagger documents as the health check). Upstream's older override used `/v1/vasp-server-status`; if targets stay unhealthy, check the backend logs and adjust `HealthCheckPath`.
+- **Email transport security**: the environment variables for email TLS mode are unknown (see above), so SMTP servers that require STARTTLS/SSL may fail and credentials could travel unencrypted. Verify before relying on email.
 - **Several backend tasks**: Hub runs cron jobs in the default `work_type`. If you raise `DesiredCount` above 1, create separate services (one `cronjob`, the rest `api`) first. Same-name env var for `work_type` should be confirmed with Sygna.
 - **RDS password rotation** and Multi-AZ/HA, WAF, private subnets, and Route 53 records are left to you.
 - To change image versions later, update the stack parameters; ECS does a rolling replacement.

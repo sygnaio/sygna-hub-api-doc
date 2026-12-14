@@ -255,7 +255,7 @@ class InitProject(unittest.TestCase):
         self.assertEqual(cmp_.count("platform: linux/amd64"), 2)
         os.remove(os.path.join(self.d.name, "config.yml"))
         os.remove(os.path.join(self.d.name, "docker-compose.yml"))
-        self.assertEqual(self.init("--platform", "none", env="prod").returncode, 0)
+        self.assertEqual(self.init("--platform", "none", "--frontend-url", "https://hub.example.com", env="prod").returncode, 0)
         cmp_ = self.read("docker-compose.yml")
         self.assertIn("image: sygna/sygna-hub:1.44.1", cmp_)
         self.assertNotIn("platform:", cmp_)
@@ -281,6 +281,143 @@ class InitProject(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "init_project.py"), "--dir", self.d.name, "--env", "test",
                             "--callback-host", "http://hub.example.com", "--admin-account", "a@b.co"], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
+
+
+class ValidateSyntaxErrors(unittest.TestCase):
+    def check(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.yml")
+            with open(path, "w") as f:
+                f.write(text)
+            for interp in ([sys.executable, "-I"],):
+                r = subprocess.run([*interp, os.path.join(HERE, "validate_config.py"), path], capture_output=True, text=True)
+                return r
+
+    def test_invalid_values_report_line_not_content(self):
+        for text, reason in (("settings:\n  admin_password: @Secret1!xyz\n", "line 2"),
+                             ('settings:\n  jwt_secret: "unterminated-secret\n', "at line"),
+                             ("settings:\n  a: 1\n  a: 2\n", "duplicate key")):
+            r = self.check(text)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("not valid YAML", r.stdout)
+            self.assertIn(reason, r.stdout)
+            self.assertNotIn("Secret1", r.stdout + r.stderr)
+            self.assertNotIn("unterminated-secret", r.stdout + r.stderr)
+            self.assertNotIn("Traceback", r.stdout + r.stderr)
+
+
+class GenSecretsHardening(unittest.TestCase):
+    def run_gs(self, path, *extra):
+        return subprocess.run(["bash", os.path.join(HERE, "gen_secrets.sh"), path, *extra], capture_output=True, text=True)
+
+    def test_missing_keys_fail_and_leave_file_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "c.yml")
+            with open(cfg, "w") as f:
+                f.write("settings:\n  other: x\n")
+            r = self.run_gs(cfg)
+            self.assertEqual(r.returncode, 1)
+            self.assertNotIn("Generated", r.stdout)
+            self.assertEqual(open(cfg).read(), "settings:\n  other: x\n")
+            self.assertEqual([n for n in os.listdir(d) if n.startswith(".gen_secrets")], [])
+
+    def test_only_settings_section_is_modified(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "c.yml")
+            body = ("decoy:\n  jwt_secret: p@ssWord0\nsettings:\n  jwt_secret: \"p@ssWord0\"\n"
+                    "  data_encryption_key: 000000000000000000000000000abcde  # example\n  keep: 1\n")
+            with open(cfg, "w") as f:
+                f.write(body)
+            r = self.run_gs(cfg)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = open(cfg).read().splitlines()
+            self.assertEqual(lines[1], "  jwt_secret: p@ssWord0")
+            self.assertNotIn("p@ssWord0", lines[3])
+            self.assertRegex(lines[4], r"^  data_encryption_key: [0-9a-f]{64}$")
+            self.assertEqual(lines[5], "  keep: 1")
+            self.assertEqual(oct(os.stat(cfg).st_mode & 0o777), "0o600")
+            self.assertEqual([n for n in os.listdir(d) if n.startswith(".gen_secrets")], [])
+
+    def test_symlink_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            real, link = os.path.join(d, "real.yml"), os.path.join(d, "link.yml")
+            with open(real, "w") as f:
+                f.write("settings:\n  jwt_secret: p@ssWord0\n  data_encryption_key: x\n")
+            os.symlink(real, link)
+            r = self.run_gs(link)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("symlink", r.stderr)
+            self.assertIn("p@ssWord0", open(real).read())
+
+
+class HealthcheckArgs(unittest.TestCase):
+    def test_rejects_non_numeric_wait_and_bad_urls(self):
+        hc = os.path.join(HERE, "healthcheck.sh")
+        r = subprocess.run(["bash", hc, "--wait", "1;touch x"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        r = subprocess.run(["bash", hc, "--backend", "-Kfile", "--wait", "1"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+
+
+@unittest.skipUnless(os.path.exists(UP_CFG) and os.path.exists(UP_CMP), "upstream example files not found (run inside the repo)")
+class InitProjectHardening(InitProject):
+    """Re-uses the fixture of InitProject (its own tests run again; they are cheap)."""
+
+    def raw(self, *args):
+        return subprocess.run([sys.executable, "-I", os.path.join(HERE, "init_project.py"), "--dir", self.d.name, *args],
+                              capture_output=True, text=True)
+
+    def base(self, **over):
+        a = {"--env": "test", "--callback-host": "https://hub.example.com", "--admin-account": "admin@example.com"}
+        a.update(over)
+        return [x for kv in a.items() for x in kv]
+
+    def test_rejects_injection_attempts(self):
+        for over in ({"--admin-account": "a@b.com\n  license_key: stolen"}, {"--admin-account": "a: b@c.com"},
+                     {"--callback-host": "https://h.example.com/x # y: z"}, {"--callback-host": 'https://h.example.com/"x'},
+                     {"--image-tag": "1.0\n    privileged: true"}, {"--frontend-url": "http://localhost:8000 # x"},
+                     {"--backend-api-url": "http://h/v1\nfoo: bar"}):
+            r = self.raw(*self.base(**over))
+            self.assertNotEqual(r.returncode, 0, over)
+            self.assertFalse(os.path.exists(os.path.join(self.d.name, "config.yml")), over)
+
+    def test_prod_requires_https_frontend_and_uses_public_api_url(self):
+        r = self.raw(*self.base(**{"--env": "prod"}))
+        self.assertNotEqual(r.returncode, 0)
+        r = self.raw(*self.base(**{"--env": "prod", "--frontend-url": "http://hub.example.com"}))
+        self.assertNotEqual(r.returncode, 0)
+        r = self.raw(*self.base(**{"--env": "prod", "--frontend-url": "https://hub.example.com"}), "--platform", "none")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("BACKEND_API_URL=https://hub.example.com/v1", self.read("docker-compose.yml"))
+        cfg = self.read("config.yml")
+        self.assertIn("- https://hub.example.com", cfg)
+        self.assertNotIn("localhost", cfg.replace("# ", ""))
+
+    def test_prod_fails_when_stable_version_unknown(self):
+        with open(os.path.join(self.d.name, "upstream", "versions.txt"), "w") as f:
+            f.write("backend: stable=unknown beta=unknown\nconsole: stable=unknown beta=unknown\n")
+        r = self.raw(*self.base(**{"--env": "prod", "--frontend-url": "https://hub.example.com"}))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--image-tag", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.d.name, "docker-compose.yml")))
+
+    def test_warns_about_risky_compose_settings(self):
+        path = os.path.join(self.d.name, "upstream", "docker-compose.yml")
+        text = open(path).read().replace("  backend:\n", "  backend:\n    privileged: true\n", 1)
+        open(path, "w").write(text)
+        r = self.raw(*self.base(), "--platform", "none")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WARNING", r.stdout)
+        self.assertIn("privileged", r.stdout)
+
+    def test_no_temp_files_left_and_symlink_refused(self):
+        self.assertEqual(self.raw(*self.base(), "--platform", "none").returncode, 0)
+        self.assertEqual([n for n in os.listdir(self.d.name) if ".tmp" in n], [])
+        os.remove(os.path.join(self.d.name, "config.yml"))
+        os.symlink(os.path.join(self.d.name, "docker-compose.yml"), os.path.join(self.d.name, "config.yml"))
+        r = self.raw(*self.base(), "--platform", "none", "--force")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("symlink", r.stdout)
 
 
 if __name__ == "__main__":

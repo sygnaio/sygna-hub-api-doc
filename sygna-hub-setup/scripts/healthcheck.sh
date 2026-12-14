@@ -23,10 +23,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required" >&2; exit 2; }
+[[ "$WAIT" =~ ^[0-9]+$ ]] || { echo "ERROR: --wait must be a whole number of seconds" >&2; exit 2; }
+for u in "$BACKEND" "$FRONTEND" ${CALLBACK:+"$CALLBACK"}; do
+  [[ "$u" =~ ^https?://[A-Za-z0-9] ]] || { echo "ERROR: not an http(s) URL: $u" >&2; exit 2; }
+done
 
 fail=0
 code_of() { # prints the HTTP status, or 000 when the connection fails (curl already prints 000)
-  local c; c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null)" || true
+  local c; c="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -- "$1" 2>/dev/null)" || true
   echo "${c:-000}"
 }
 
@@ -42,7 +46,7 @@ wait_for() { # $1=label $2=url
 
 wait_for "backend API" "${BACKEND%/}/" || fail=1
 if [ $fail -eq 0 ]; then
-  echo "      release info: $(curl -s --max-time 10 "${BACKEND%/}/" | head -c 300)"
+  echo "      release info: $(curl -s --max-time 10 -- "${BACKEND%/}/" | head -c 300)"
 fi
 wait_for "frontend console" "$FRONTEND" || fail=1
 

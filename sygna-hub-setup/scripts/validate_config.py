@@ -19,6 +19,16 @@ HEX = re.compile(r"^[0-9a-fA-F]+$")
 LOCAL_HOST = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?(/|$)")
 
 
+class ConfigSyntaxError(Exception):
+    """Invalid YAML. Carries only a line number and a generic reason, never the line content
+    (the line may hold a secret)."""
+
+    def __init__(self, line, reason):
+        super().__init__(reason)
+        self.line = line
+        self.reason = reason
+
+
 # --------------------------------------------------------------------------- parsing
 def _strip_comment(s):
     quote = None
@@ -35,8 +45,13 @@ def _strip_comment(s):
 
 def _scalar(s):
     s = s.strip()
-    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
-        return s[1:-1]
+    if s and s[0] in "\"'":
+        if len(s) < 2 or s[-1] != s[0]:
+            raise ValueError("unterminated quoted string")
+        inner = s[1:-1]
+        return inner.replace("''", "'") if s[0] == "'" else inner
+    if s and s[0] in "@`":
+        raise ValueError("a value cannot start with '@' or a backtick; put it in quotes")
     low = s.lower()
     if low in ("true", "false"):
         return low == "true"
@@ -49,10 +64,19 @@ def _scalar(s):
 
 def mini_yaml(text):
     rows = []
-    for raw in text.splitlines():
+    for n, raw in enumerate(text.splitlines(), 1):
         body = _strip_comment(raw).rstrip()
-        if body.strip():
-            rows.append((len(body) - len(body.lstrip(" ")), body.strip()))
+        if not body.strip():
+            continue
+        if body.startswith("\t") or re.match(r" *\t", body):
+            raise ConfigSyntaxError(n, "tab characters are not allowed for indentation")
+        rows.append((len(body) - len(body.lstrip(" ")), body.strip(), n))
+
+    def scalar(s, n):
+        try:
+            return _scalar(s)
+        except ValueError as e:
+            raise ConfigSyntaxError(n, str(e))
 
     def block(i, indent):
         if i >= len(rows):
@@ -60,16 +84,21 @@ def mini_yaml(text):
         if rows[i][1].startswith("- ") or rows[i][1] == "-":
             out = []
             while i < len(rows) and rows[i][0] == indent and rows[i][1].startswith("-"):
-                out.append(_scalar(rows[i][1][1:]))
+                out.append(scalar(rows[i][1][1:], rows[i][2]))
                 i += 1
             return out, i
         out = {}
         while i < len(rows) and rows[i][0] == indent and not rows[i][1].startswith("-"):
+            n = rows[i][2]
+            if ":" not in rows[i][1]:
+                raise ConfigSyntaxError(n, "expected 'key: value'")
             key, _, rest = rows[i][1].partition(":")
             key, rest = key.strip(), rest.strip()
+            if key in out:
+                raise ConfigSyntaxError(n, f"duplicate key '{key}'")
             i += 1
             if rest:
-                out[key] = _scalar(rest)
+                out[key] = scalar(rest, n)
             elif i < len(rows) and (rows[i][0] > indent or (rows[i][0] == indent and rows[i][1].startswith("-"))):
                 out[key], i = block(i, rows[i][0])
             else:
@@ -85,10 +114,28 @@ def load(path):
         text = f.read()
     try:
         import yaml  # type: ignore
-        data = yaml.safe_load(text)
-        return data if isinstance(data, dict) else {}
     except ImportError:
         return mini_yaml(text)
+
+    class StrictLoader(yaml.SafeLoader):
+        pass
+
+    def construct_mapping(loader, node, deep=False):
+        seen = set()
+        for k, _ in node.value:
+            key = loader.construct_object(k, deep=True)
+            if key in seen:
+                raise ConfigSyntaxError(k.start_mark.line + 1, f"duplicate key '{key}'")
+            seen.add(key)
+        return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+    StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, construct_mapping)
+    try:
+        data = yaml.load(text, Loader=StrictLoader)  # noqa: S506 - SafeLoader subclass
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        raise ConfigSyntaxError((mark.line + 1) if mark else 0, "invalid YAML syntax")
+    return data if isinstance(data, dict) else {}
 
 
 # ------------------------------------------------------------------------ validation
@@ -248,6 +295,10 @@ def main(argv):
     except OSError as e:
         print(f"ERROR: cannot read {args[0]}: {e}")
         return 2
+    except ConfigSyntaxError as e:
+        where = f" at line {e.line}" if e.line else ""
+        print(f"ERROR: {args[0]} is not valid YAML{where}: {e.reason}. (The line itself is not shown because it may contain a secret.)")
+        return 1
     if not cfg:
         print("ERROR: file is empty or not a YAML mapping")
         return 1

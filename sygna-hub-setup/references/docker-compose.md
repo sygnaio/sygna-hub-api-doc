@@ -14,6 +14,7 @@ Start from the latest `upstream/docker-compose.yml` (see `scripts/fetch_latest.s
 **Delete** the commented `trisa` and `shyft-relay` blocks (out of scope).
 
 ## Edits to make
+(`scripts/init_project.py` does these for the default path and warns about risky settings in the result; this list is for manual edits and for reviewing its output.)
 1. **Image tags**: Sygna TEST/dev licenses -> `latest-beta` or `X.Y.Z-beta.N`; production -> pinned `X.Y.Z` (or `latest`). Use the same version for backend and frontend. Tags are listed on Docker Hub (`sygna/sygna-hub`, `sygna/sygna-hub-console`); `fetch_latest.sh` prints the latest.
 2. **Apple Silicon / ARM hosts**: the Sygna images are `linux/amd64` only. Add `platform: linux/amd64` under `backend` and `frontend` (runs emulated in Docker Desktop).
 3. **Database password**: replace the example `POSTGRES_PASSWORD=p@ssWord0` and make `db.password` in `config.yml` identical. `POSTGRES_USER` / `POSTGRES_DB` must match `db.user` / `db.name`. In `config.yml`, `db.host` is the service name `postgres`.
