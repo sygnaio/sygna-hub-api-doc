@@ -5,30 +5,34 @@ on:
     branches:
       - master
 
+# Default to read-only; only the deploy job is granted write access.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # Runs untrusted-by-nature build steps (npm install / vite build).
+  # It has no write token, so a poisoned dependency cannot push to gh-pages.
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       - name: Build API Doc with Jekyll
-        uses: actions/jekyll-build-pages@v1
+        uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
         with:
           source: ./
           destination: ./_site
 
-      # - name: Upload artifact
-      #   uses: actions/upload-pages-artifact@v3
-
       - name: Cache npm
-        uses: actions/cache@v3
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.npm
           key: ${{ runner.os }}-${{ env.prefix }}-${{ github.sha }}
@@ -59,10 +63,31 @@ jobs:
           cp -r ./_site/dist ./deploy
           cp -r ./sygna-hub-configurator/dist/spa ./deploy/configurator
 
+      - name: Upload deploy artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gh-pages-site
+          path: ./deploy
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # Only publishes the already-built files. No npm, no repo code runs here.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download deploy artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gh-pages-site
+          path: ./deploy
+
       - name: Push to gh-pages branch
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
         with:
           publish_branch: gh-pages
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./deploy
-      
