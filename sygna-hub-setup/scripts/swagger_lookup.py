@@ -29,8 +29,14 @@ def load_spec(path):
         import yaml  # type: ignore
     except ImportError:
         sys.exit("ERROR: PyYAML is required to read swagger.yaml. Install it with: pip install pyyaml")
-    with open(path, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            spec = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError) as e:
+        sys.exit(f"ERROR: cannot read {path}: {type(e).__name__}")
+    if not isinstance(spec, dict) or not isinstance(spec.get("paths"), dict):
+        sys.exit(f"ERROR: {path} is empty or is not an OpenAPI document with a 'paths' section")
+    return spec
 
 
 def resolve(node, spec, depth=0, seen=()):
@@ -39,10 +45,12 @@ def resolve(node, spec, depth=0, seen=()):
         ref = node.get("$ref")
         if isinstance(ref, str) and ref.startswith("#/"):
             if ref in seen or depth > 6:
-                return {"$ref": ref}
+                return {"$ref": ref, "note": "not expanded (cycle or too deep)"}
             target = spec
             for part in ref[2:].split("/"):
-                target = target.get(part, {}) if isinstance(target, dict) else {}
+                target = target.get(part) if isinstance(target, dict) else None
+            if not target:
+                return {"$ref": ref, "note": "reference target not found in this file"}
             return resolve(target, spec, depth + 1, seen + (ref,))
         return {k: resolve(v, spec, depth, seen) for k, v in node.items()}
     if isinstance(node, list):
@@ -70,8 +78,10 @@ def version_note(path, spec):
 
 def iter_ops(spec):
     for p, item in spec.get("paths", {}).items():
+        if not isinstance(item, dict):
+            continue
         for m in METHODS:
-            if m in item:
+            if isinstance(item.get(m), dict):
                 yield p, m, item[m]
 
 
@@ -110,14 +120,17 @@ def main(argv):
 
     ep = args[0] if args[0].startswith("/") else "/" + args[0]
     item = spec.get("paths", {}).get(ep)
-    if item is None:
+    if not isinstance(item, dict):
         close = [p for p in spec.get("paths", {}) if ep.strip("/") in p]
         print(f"Path {ep} not found." + (f" Did you mean: {', '.join(close[:8])}" if close else ""))
         return 1
-    wanted = [args[1].lower()] if len(args) > 1 else [m for m in METHODS if m in item]
+    wanted = [args[1].lower()] if len(args) > 1 else [m for m in METHODS if isinstance(item.get(m), dict)]
+    if item.get("parameters"):
+        print("\npath-level parameters (apply to every method):")
+        print(json.dumps(resolve(item["parameters"], spec), indent=2, ensure_ascii=False))
     for m in wanted:
         op = item.get(m)
-        if op is None:
+        if not isinstance(op, dict):
             print(f"{m.upper()} {ep}: method not defined")
             continue
         print(f"\n=== {m.upper()} {ep} ===")

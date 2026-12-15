@@ -36,14 +36,16 @@ import os
 import platform as pyplatform
 import re
 import secrets
+import time
 import string
 import sys
 
 ALNUM = string.ascii_letters + string.digits
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+EMAIL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 URL_RE = re.compile(r"https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?")
 TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 MAX_URL = 300
+FLOATING_TAGS = ("latest", "latest-beta")
 
 
 class InitError(Exception):
@@ -149,6 +151,12 @@ def build_config(text, a, db_password, admin_password):
     fe = yaml_section(lines, "frontend")
     set_key(lines, fe, "url", a.frontend_url)
 
+    # never leave the example SMTP password in a generated file (Email is optional; validate_config warns)
+    try:
+        set_key(lines, yaml_section(lines, "email_service"), "password", '""')
+    except InitError:
+        pass
+
     remove_key(lines, "cookie_domain")
     remove_key(lines, "tls_support")
 
@@ -246,7 +254,7 @@ def read_tags(upstream_dir, env, override):
         content = ""
     for key in ("backend", "console"):
         m = re.search(rf"^{key}: stable=(\S+)", content, re.M)
-        if m and m.group(1) != "unknown":
+        if m and m.group(1) != "unknown" and TAG_RE.fullmatch(m.group(1)) and m.group(1) not in FLOATING_TAGS:
             tags[key] = m.group(1)
         else:
             raise InitError(f"could not determine the latest stable {key} version (see upstream/versions.txt). "
@@ -271,6 +279,23 @@ def risky_compose(text):
         if not re.match(r"^(sygna/sygna-hub(-console)?|postgres|mysql|nginx):", img):
             findings.append(f"unexpected image {img}")
     return findings
+
+
+def backup_file(path):
+    """Copy path to path.bak-<timestamp> with mode 600 (never overwrites an earlier backup)."""
+    if os.path.islink(path):
+        raise InitError(f"{path} is a symlink; refusing to back it up or replace it")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for n in range(100):
+        dest = f"{path}.bak-{stamp}" + (f"-{n}" if n else "")
+        try:
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with open(path, "rb") as src, os.fdopen(fd, "wb") as out:
+            out.write(src.read())
+        return dest
+    raise InitError(f"could not create a backup name for {path}")
 
 
 def write_atomically(files):
@@ -309,7 +334,10 @@ def parse(argv):
     p.add_argument("--backend-api-url", help="URL the browser uses to reach the API, including /v1")
     p.add_argument("--image-tag")
     p.add_argument("--platform", choices=("auto", "linux/amd64", "none"), default="auto")
-    p.add_argument("--force", action="store_true")
+    p.add_argument("--force", action="store_true",
+                   help="replace existing config.yml/docker-compose.yml (they are backed up first)")
+    p.add_argument("--allow-existing-db", action="store_true",
+                   help="with --force: proceed although ./db exists (new DB passwords will NOT match it)")
     a = p.parse_args(argv)
     a.callback_host = a.callback_host.rstrip("/")
     if not a.callback_host.startswith("https://") or not url_ok(a.callback_host):
@@ -321,7 +349,9 @@ def parse(argv):
     for name in ("console_port", "backend_port"):
         if not 0 < getattr(a, name) < 65536:
             p.error(f"--{name.replace('_', '-')} must be a valid port")
-    if a.env == "prod" and a.image_tag in ("latest", "latest-beta"):
+    if a.console_port == a.backend_port:
+        p.error("--console-port and --backend-port must be different")
+    if a.env == "prod" and a.image_tag in FLOATING_TAGS:
         p.error("a production deployment should pin an X.Y.Z image tag, not a floating tag")
     if a.env == "prod" and not a.frontend_url:
         p.error("--frontend-url (https public URL of the console) is required with --env prod")
@@ -334,6 +364,8 @@ def parse(argv):
     a.backend_api_url = (a.backend_api_url or default_api).rstrip("/")
     if not url_ok(a.backend_api_url):
         p.error("--backend-api-url must be a plain http(s) URL without spaces, quotes or '#'")
+    if a.env == "prod" and not a.backend_api_url.startswith("https://"):
+        p.error("--backend-api-url must be https with --env prod")
     return a
 
 
@@ -349,6 +381,11 @@ def main(argv):
     existing = [f for f in (cfg_out, cmp_out) if os.path.exists(f)]
     if existing and not a.force:
         print("ERROR: refusing to overwrite existing file(s): " + ", ".join(existing) + " (use --force to replace them)")
+        return 2
+    if existing and os.path.isdir(os.path.join(a.dir, "db")) and not a.allow_existing_db:
+        print("ERROR: an existing ./db directory was found. Regenerating config.yml creates NEW database passwords and a "
+              "NEW data_encryption_key, which would not match the existing database. Edit the existing files instead, "
+              "or back up and remove ./db first. To proceed anyway add --allow-existing-db.")
         return 2
 
     machine = pyplatform.machine().lower()
@@ -368,6 +405,8 @@ def main(argv):
         return 1
 
     try:
+        for f in existing:
+            print(f"Backed up {f} -> {backup_file(f)} (mode 600; it contains your old secrets, delete it when no longer needed)")
         write_atomically([(cfg_out, config), (cmp_out, compose)])
     except (InitError, OSError) as e:
         print(f"ERROR: {e}\nNothing was written.")

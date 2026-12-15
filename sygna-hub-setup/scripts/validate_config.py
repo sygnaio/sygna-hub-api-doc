@@ -240,6 +240,9 @@ def validate(cfg):
     for k in ("user", "host", "name"):
         if placeholder(s("db", k)):
             err(f"db.{k} is empty")
+    if str(s("db", "host")).strip().lower() in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        err("db.host cannot be localhost: the backend runs in its own container. Use the database service name from "
+            "docker-compose.yml (postgres) or your RDS endpoint")
     dbpw = s("db", "password")
     if placeholder(dbpw) or dbpw in DEFAULT_PASSWORDS:
         err("db.password is empty or the example password: choose your own (and use the same value for the database container)")
@@ -251,6 +254,11 @@ def validate(cfg):
 
     # server ---------------------------------------------------------------------
     check_https("server.callback_host", s("server", "callback_host"), allow_local=False)
+    cb = s("server", "callback_host")
+    if re.match(r"^https://(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(/|$)", cb):
+        err("server.callback_host points at localhost: Sygna Bridge must reach it from the internet")
+    elif re.match(r"^https://[^/]+/.+", cb):
+        warn("server.callback_host has a path: it should be the bare public origin (https://host[:port]), without /v1")
     if get("server", "enable_cors") is True:
         origins = get("server", "allow_origins")
         if not origins or not isinstance(origins, list):

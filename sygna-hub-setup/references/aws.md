@@ -28,8 +28,8 @@ aws cloudformation validate-template --template-body file://"$SKILL_DIR/template
      {"ParameterKey": "ConsoleAllowedCidr", "ParameterValue": "203.0.113.0/24"},
      {"ParameterKey": "VaspCode",         "ParameterValue": "<from your registration email>"},
      {"ParameterKey": "AdminAccount",     "ParameterValue": "admin@example.com"},
-     {"ParameterKey": "BackendImageTag",  "ParameterValue": "1.44.1"},
-     {"ParameterKey": "FrontendImageTag", "ParameterValue": "1.44.1"},
+     {"ParameterKey": "BackendImageTag",  "ParameterValue": "<latest stable X.Y.Z from upstream/versions.txt>"},
+     {"ParameterKey": "FrontendImageTag", "ParameterValue": "<same X.Y.Z, console image>"},
      {"ParameterKey": "LicenseKey",       "ParameterValue": "<user types this in the file>"},
      {"ParameterKey": "AdminPassword",    "ParameterValue": "<user types this in the file>"}
    ]
@@ -64,7 +64,7 @@ The deployment creates billable resources (RDS, ALB, Fargate). The ECS services 
 | Database | RDS PostgreSQL (`db.t4g.small`, 20 GB gp3, encrypted, not public, 7-day backups, deletion protection, snapshot on delete) |
 | Secrets | DB credentials, JWT secret and `data_encryption_key` are **generated** in Secrets Manager; license key, admin password, SMTP password come from your parameters. Injected as ECS secrets, not plain text. |
 | Load balancer | HTTP -> HTTPS redirect; host-based routing to backend and console; TLS 1.2+ policy; invalid HTTP header fields dropped. No WAF and no access logs (add them for production). |
-| Ingress | `IngressCidr` (default open) applies to the load balancer; Sygna Bridge must reach the backend, so narrow it only with Sygna's addresses. `ConsoleAllowedCidr` restricts who can open the **console** (other sources get 404): set it to your office/VPN range. |
+| Ingress | `IngressCidr` (default open) applies to the load balancer; Sygna Bridge must reach the backend, so narrow it only with Sygna's addresses. `ConsoleAllowedCidr` restricts who can open the **console** (other sources get 404); it has no default, so you must enter your office/VPN range (`0.0.0.0/0` opens the admin console to the internet). |
 
 Backend settings come from environment variables whose names are taken from upstream `platform/docker-compose.aws.override.yml` (`DB_*`, `ADMIN_*`, `JWT_SECRET`, `DATA_ENCRYPTION_KEY`, `LICENSE_KEY`, `VASP_CODE`, `ALLOW_ORIGINS`, `CALLBACK_HOST`, `EMAIL_*`, ...).
 
@@ -72,7 +72,7 @@ Backend settings come from environment variables whose names are taken from upst
 - **Not deployed or tested end to end.** The template passes `cfn-lint`; it has not been deployed in a real AWS account by the author. Do a trial deployment in a test account first.
 - **Settings without a known env var**: the upstream override file does not list environment variables for `frontend.url` (needed by Email Protocol links), email `encryption_mode`, or Google login. Check the latest upstream config documentation or ask Sygna how to provide these on ECS (for example, via a mounted `config.yml`), and extend the task definition accordingly. Until then, use the default email settings and do not rely on Email Protocol over AWS without verifying it.
 - **Deleting the stack**: if `DbDeletionProtection` is `true`, disable it first (`aws rds modify-db-instance --no-deletion-protection ...`) or `delete-stack` fails at the RDS step. On delete, a final DB snapshot is taken and the DB secret, the data-encryption-key secret and the log group are **retained** (delete them yourself when no longer needed).
-- **Subnets**: `SubnetIds` must belong to `VpcId` and span two Availability Zones; the template does not check this. For private subnets with a NAT gateway, adapt the template (the database already is not publicly accessible).
+- **Subnets**: `SubnetIds` must belong to `VpcId` and span two Availability Zones; the template does not check this. For private subnets with a NAT gateway, adapt the template (the database already is not publicly accessible). Note: the template places the RDS subnet group in the same subnets you pass in (public subnets by default); the instance has no public access and its security group only admits the tasks, but a stricter setup should use private subnets for the database.
 - **Health check**: the target groups check `GET /v1/` (the endpoint swagger documents as the health check). Upstream's older override used `/v1/vasp-server-status`; if targets stay unhealthy, check the backend logs and adjust `HealthCheckPath`.
 - **Email transport security**: the template does not set a TLS mode. Upstream's override lists a deprecated `EMAIL_TLS_SUPPORT` variable but no variable for `encryption_mode` (`SSL/TLS` / `STARTTLS`), so SMTP servers that require TLS may fail and credentials could travel unencrypted. Verify before relying on email.
 - **Several `settings:` blocks**: `gen_secrets.sh` edits only the first one.

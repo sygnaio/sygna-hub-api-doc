@@ -38,7 +38,7 @@ Walk through this with the user before going live. Tick items only when verified
 - [ ] After changing `callback_host`, Hub was restarted so Bridge has the new URL.
 
 ## AWS extras
-- [ ] RDS in private subnets, encrypted, Multi-AZ, and **deletion protection on** (`DbDeletionProtection=true`; the template defaults to `false` for the first deployment, so update the stack after it succeeded).
+- [ ] RDS in private subnets (the bundled AWS template uses the subnets you give it, public by default; adapt it for this), encrypted, Multi-AZ, and **deletion protection on** (`DbDeletionProtection=true`; the template defaults to `false` for the first deployment, so update the stack after it succeeded).
 - [ ] Tasks reach the internet for image pulls and Sygna Bridge (NAT gateway or public subnets with tight security groups).
 - [ ] Secrets in AWS Secrets Manager; task roles are least-privilege.
 - [ ] CloudWatch log retention set; alarms on ALB 5xx and unhealthy targets.
