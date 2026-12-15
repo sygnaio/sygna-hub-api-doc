@@ -56,6 +56,15 @@ class ValidateConfig(unittest.TestCase):
     def test_good_config_has_no_errors(self):
         self.assertEqual(errors(run(GOOD)), [])
 
+    def test_localhost_database_and_callback_are_errors(self):
+        self.assertTrue(any("db.host" in m for m in errors(run(GOOD, {"host: postgres": "host: localhost"}))))
+        e = errors(run(GOOD, {"callback_host: https://api.example.com": "callback_host: https://localhost:8080"}))
+        self.assertTrue(any("callback_host" in m and "localhost" in m for m in e), e)
+
+    def test_callback_host_with_path_warns(self):
+        f = run(GOOD, {"callback_host: https://api.example.com": "callback_host: https://api.example.com/v1"})
+        self.assertTrue(any(lvl == "WARN" and "callback_host" in m for lvl, m in f), f)
+
     def test_example_values_rejected(self):
         e = errors(run(GOOD, {"Str0ng!pass": "p@ssWord0", "Db-Secret-9x": "p@ssWord0"}))
         self.assertEqual(len(e), 2)
@@ -150,6 +159,27 @@ class SwaggerLookup(unittest.TestCase):
         self.assertIn('"properties"', r.stdout)
         self.assertNotIn("$ref", r.stdout)
 
+    def test_path_level_parameters_are_printed(self):
+        with open(self.path, "w") as f:
+            f.write("openapi: 3.0.0\ninfo: {version: 1.0.0}\npaths:\n  /x/{id}:\n    parameters:\n      - {name: id, in: path, required: true, schema: {type: string}}\n    get: {summary: s, responses: {'200': {description: OK}}}\n")
+        r = self.call("/x/{id}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("path-level parameters", r.stdout)
+
+    def test_unresolved_ref_is_flagged_not_empty(self):
+        with open(self.path, "w") as f:
+            f.write("openapi: 3.0.0\ninfo: {version: 1.0.0}\npaths:\n  /x:\n    get: {summary: s, responses: {'200': {description: OK, content: {a/b: {schema: {$ref: '#/components/schemas/Missing'}}}}}}\n")
+        r = self.call("/x", "get")
+        self.assertIn("reference target not found", r.stdout)
+
+    def test_empty_file_and_null_path_item_do_not_crash(self):
+        for text in ("", "paths:\n  /x:\n", "paths:\n  /x:\n  /y:\n    get: {summary: ok}\n"):
+            with open(self.path, "w") as f:
+                f.write(text)
+            for args in (("list",), ("/x",), ("search", "ok")):
+                r = self.call(*args)
+                self.assertNotIn("Traceback", r.stdout + r.stderr, (text, args))
+
     def test_unknown_path_fails(self):
         r = self.call("/nope")
         self.assertEqual(r.returncode, 1)
@@ -227,6 +257,57 @@ class InitProject(unittest.TestCase):
         self.assertTrue(any("license_key" in m for m in errs))
         self.assertTrue(any("vasp_code" in m for m in errs))
 
+    def test_example_smtp_password_is_not_left_in_generated_config(self):
+        self.assertEqual(self.init().returncode, 0)
+        email_block = self.read("config.yml").split("\nemail_service:", 1)[1].split("\nfrontend:", 1)[0]
+        self.assertNotIn("p@ssWord0", email_block)
+
+    def test_force_backs_up_old_files_with_mode_600(self):
+        self.assertEqual(self.init().returncode, 0)
+        old_cfg = self.read("config.yml")
+        r = self.init("--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        baks = [f for f in os.listdir(self.d.name) if f.startswith("config.yml.bak-")]
+        self.assertEqual(len(baks), 1)
+        path = os.path.join(self.d.name, baks[0])
+        with open(path) as f:
+            self.assertEqual(f.read(), old_cfg)
+        self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o600")
+        self.assertNotIn(old_cfg.split("password:")[1].split()[0], r.stdout + r.stderr)
+
+    def test_force_refused_when_db_directory_exists(self):
+        self.assertEqual(self.init().returncode, 0)
+        os.makedirs(os.path.join(self.d.name, "db"))
+        before = self.read("config.yml")
+        r = self.init("--force")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--allow-existing-db", r.stdout)
+        self.assertEqual(self.read("config.yml"), before)
+        self.assertFalse([f for f in os.listdir(self.d.name) if ".bak-" in f])
+        r = self.init("--force", "--allow-existing-db")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue([f for f in os.listdir(self.d.name) if f.startswith("config.yml.bak-")])
+
+    def test_email_must_start_with_alphanumeric(self):
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "init_project.py"), "--dir", self.d.name, "--env", "test",
+                            "--callback-host", "https://hub.example.com", "--admin-account", "%a@example.com"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.d.name, "config.yml")))
+
+    def test_bad_version_tag_in_versions_txt_is_rejected_for_prod(self):
+        with open(os.path.join(self.d.name, "upstream", "versions.txt"), "w") as f:
+            f.write("backend: stable=latest beta=x\nconsole: stable=1.2.3 beta=x\n")
+        r = self.init("--frontend-url", "https://hub-console.example.com", env="prod")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("stable backend", r.stdout)
+
+    def test_prod_requires_https_api_url_and_distinct_ports(self):
+        r = self.init("--frontend-url", "https://c.example.com", "--backend-api-url", "http://hub.example.com/v1", "--image-tag", "1.2.3", env="prod")
+        self.assertNotEqual(r.returncode, 0)
+        r = self.init("--console-port", "9000", "--backend-port", "9000")
+        self.assertNotEqual(r.returncode, 0)
+
     def test_removes_out_of_scope_and_obsolete_items(self):
         self.assertEqual(self.init().returncode, 0)
         cfg, cmp_ = self.read("config.yml"), self.read("docker-compose.yml")
@@ -289,9 +370,8 @@ class ValidateSyntaxErrors(unittest.TestCase):
             path = os.path.join(d, "c.yml")
             with open(path, "w") as f:
                 f.write(text)
-            for interp in ([sys.executable, "-I"],):
-                r = subprocess.run([*interp, os.path.join(HERE, "validate_config.py"), path], capture_output=True, text=True)
-                return r
+            return subprocess.run([sys.executable, "-I", os.path.join(HERE, "validate_config.py"), path],
+                                  capture_output=True, text=True)
 
     def test_invalid_values_report_line_not_content(self):
         for text, reason in (("settings:\n  admin_password: @Secret1!xyz\n", "line 2"),
@@ -496,7 +576,7 @@ class InitProjectRound2(InitProject):
         args = ["--env", "test", "--callback-host", "https://hub.example.com", "--admin-account", "a@b.co", "--platform", "none"]
         self.assertEqual(self.raw(*args).returncode, 0)
         os.mkdir(os.path.join(self.d.name, "db"))
-        r = self.raw(*args, "--force")
+        r = self.raw(*args, "--force", "--allow-existing-db")
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn("existing ./db", r.stdout)
 
