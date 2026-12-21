@@ -10,14 +10,19 @@ on:
       # https://docs.github.com/actions/using-workflows/events-that-trigger-workflows
       - master
 
+permissions:
+  contents: read
+
 jobs:
   rdme-openapi:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repo 📚
-        uses: actions/checkout@v3
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Run `openapi` command 🚀
-        uses: readmeio/rdme@v8
+        uses: readmeio/rdme@51a80867c45de15e2b41af0c4bd5bbc61b932804 # v8
         with:
           rdme: openapi swagger.json --key=${{ secrets.READ_ME_API_KEY }} --id=63b4e363d78b8b001f2a8627
