@@ -1,0 +1,508 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Sygna Hub on AWS - ECS Fargate (backend + console), RDS PostgreSQL, ALB with HTTPS,
+  secrets in AWS Secrets Manager. TRISA and Shyft are not included.
+  Environment variable names follow upstream platform/docker-compose.aws.override.yml.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Network and DNS }
+        Parameters: [VpcId, SubnetIds, CertificateArn, FrontendDomain, BackendDomain, IngressCidr, ConsoleAllowedCidr]
+      - Label: { default: Hub registration (from your Sygna registration email) }
+        Parameters: [VaspCode, LicenseKey, AdminAccount, AdminPassword]
+      - Label: { default: Images }
+        Parameters: [BackendImageTag, FrontendImageTag]
+      - Label: { default: Database }
+        Parameters: [DbInstanceClass, DbAllocatedStorage, DbEngineVersion, DbMultiAz, DbDeletionProtection]
+      - Label: { default: Email (optional) }
+        Parameters: [EmailHost, EmailAccount, EmailPassword, EmailFromEmail, EmailDisplayName]
+      - Label: { default: Sizing }
+        Parameters: [DesiredCount, LogRetentionDays]
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC for Hub.
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: At least two PUBLIC subnets in different Availability Zones (used by the ALB, tasks and RDS subnet group; the database is NOT publicly accessible, security groups only allow the tasks).
+  CertificateArn:
+    Type: String
+    AllowedPattern: "^arn:aws[a-z-]*:acm:.+:certificate/.+$"
+    Description: ACM certificate ARN (same region) that covers both FrontendDomain and BackendDomain.
+  FrontendDomain:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    ConstraintDescription: A hostname only, without scheme or path (for example hub.example.com).
+    Description: Hostname of the console, e.g. hub.example.com (no scheme).
+  BackendDomain:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    ConstraintDescription: A hostname only, without scheme or path (for example hub-api.example.com).
+    Description: Hostname of the API, e.g. hub-api.example.com (no scheme). This becomes callback_host.
+  IngressCidr:
+    Type: String
+    Default: 0.0.0.0/0
+    AllowedPattern: '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    ConstraintDescription: An IPv4 CIDR such as 203.0.113.0/24.
+    Description: Who may reach the load balancer. Sygna Bridge must reach the backend, so only narrow this if you know Sygna's source addresses.
+  ConsoleAllowedCidr:
+    Type: String
+    AllowedPattern: '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'
+    ConstraintDescription: An IPv4 CIDR such as 203.0.113.0/24.
+    Description: >-
+      Who may open the console (FrontendDomain). Unlike the API, the console does not need to be reachable
+      by Sygna Bridge, so restrict it to your office/VPN range (for example 203.0.113.0/24). Other source
+      addresses get a 404 from the load balancer. There is no default on purpose: enter your office/VPN CIDR
+      (use 0.0.0.0/0 only if you really want the admin console open to the internet).
+  VaspCode:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9]+$'
+    ConstraintDescription: Letters and digits only.
+    Description: VASP code from the registration email.
+  LicenseKey:
+    Type: String
+    NoEcho: true
+    MinLength: 1
+    Description: Sygna Hub API key (license key). Stored in Secrets Manager.
+  AdminAccount:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$'
+    ConstraintDescription: A plain email address.
+    Description: Email address of the first console user.
+  AdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 6
+    AllowedPattern: '^(?=.*[0-9])(?=.*[A-Z])(?=.*[~!@#$%^&*()_+`=\-{}|\[\]\\:"<>?,./]).{6,}$'
+    ConstraintDescription: At least 6 characters with a number, an upper-case letter and a special character from ~!@#$%^&*()_+`-={}|[]\:"<>?,./
+    Description: At least 6 characters with a number, an upper-case letter and a special character.
+  BackendImageTag:
+    Type: String
+    Default: latest
+    Description: sygna/sygna-hub tag. TEST/dev licenses need latest-beta or X.Y.Z-beta.N. Pin a version for production.
+  FrontendImageTag:
+    Type: String
+    Default: latest
+    Description: sygna/sygna-hub-console tag. Use the same version as the backend.
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.small
+  DbAllocatedStorage:
+    Type: Number
+    Default: 20
+    MinValue: 20
+  DbEngineVersion:
+    Type: String
+    Default: "16"
+    Description: PostgreSQL major (or full) version; Hub supports PostgreSQL 12 and later.
+  DbMultiAz:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+  DbDeletionProtection:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Keep "false" for the FIRST deployment: if the first create fails, CloudFormation must delete the
+      database while rolling back, and deletion protection would leave the stack stuck. After the first
+      successful deployment, update the stack with "true" (required for production).
+  EmailHost:
+    Type: String
+    Default: ""
+    Description: "SMTP host:port. Leave empty to skip email (Email Protocol and password reset will not work)."
+  EmailAccount:
+    Type: String
+    Default: ""
+  EmailPassword:
+    Type: String
+    NoEcho: true
+    Default: ""
+  EmailFromEmail:
+    Type: String
+    Default: ""
+  EmailDisplayName:
+    Type: String
+    Default: Hub Sender
+  DesiredCount:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: Backend tasks. With more than one, split work_type (api vs cronjob) first; see references/aws.md.
+  LogRetentionDays:
+    Type: Number
+    Default: 90
+
+Rules:
+  DistinctHostnames:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref FrontendDomain, !Ref BackendDomain]]
+        AssertDescription: FrontendDomain and BackendDomain must be different hostnames.
+  EmailNeedsPassword:
+    RuleCondition: !Not [!Equals [!Ref EmailHost, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref EmailPassword, ""]]
+        AssertDescription: EmailPassword is required when EmailHost is set.
+
+Conditions:
+  HasEmail: !Not [!Equals [!Ref EmailHost, ""]]
+
+Resources:
+  # ------------------------------------------------------------------ secrets
+  DbSecret:
+    Type: AWS::SecretsManager::Secret
+    # Retained so that the retained final DB snapshot can still be restored with its master password.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Sygna Hub database credentials
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"hubadmin"}'
+        GenerateStringKey: password
+        PasswordLength: 32
+        ExcludePunctuation: true
+  JwtSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Sygna Hub JWT signing secret
+      GenerateSecretString:
+        PasswordLength: 48
+        ExcludePunctuation: true
+  DataEncryptionKeySecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: >-
+        Sygna Hub data_encryption_key (64 hex chars). BACK IT UP: losing it makes stored credentials unreadable.
+        Retained when the stack is deleted.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludeUppercase: true
+        ExcludePunctuation: true
+        ExcludeCharacters: ghijklmnopqrstuvwxyz
+  LicenseKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Sygna Hub license key
+      SecretString: !Ref LicenseKey
+  AdminPasswordSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Sygna Hub first admin password
+      SecretString: !Ref AdminPassword
+  EmailPasswordSecret:
+    Type: AWS::SecretsManager::Secret
+    Condition: HasEmail
+    Metadata:
+      # Only created when EmailHost is set; in that case EmailPassword must be non-empty.
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]
+    Properties:
+      Description: SMTP password for Sygna Hub
+      SecretString: !Ref EmailPassword
+
+  # ------------------------------------------------------------------ network
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Hub load balancer
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: !Ref IngressCidr }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: !Ref IngressCidr }
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Hub ECS tasks (only the load balancer may connect)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, SourceSecurityGroupId: !Ref AlbSecurityGroup }
+  DbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Hub database (only Hub tasks may connect)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref TaskSecurityGroup }
+
+  # ----------------------------------------------------------------- database
+  DbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Sygna Hub database subnets
+      SubnetIds: !Ref SubnetIds
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: !Ref DbEngineVersion
+      DBInstanceClass: !Ref DbInstanceClass
+      AllocatedStorage: !Ref DbAllocatedStorage
+      StorageType: gp3
+      StorageEncrypted: true
+      DBName: db
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DbSecret}:SecretString:password}}"
+      DBSubnetGroupName: !Ref DbSubnetGroup
+      VPCSecurityGroups: [!Ref DbSecurityGroup]
+      PubliclyAccessible: false
+      MultiAZ: !Ref DbMultiAz
+      BackupRetentionPeriod: 7
+      DeletionProtection: !Ref DbDeletionProtection
+
+  # -------------------------------------------------------------------- roles
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: "sts:AssumeRole" }
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+      Policies:
+        - PolicyName: read-hub-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Ref DbSecret
+                  - !Ref JwtSecret
+                  - !Ref DataEncryptionKeySecret
+                  - !Ref LicenseKeySecret
+                  - !Ref AdminPasswordSecret
+                  - !If [HasEmail, !Ref EmailPasswordSecret, !Ref "AWS::NoValue"]
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: "sts:AssumeRole" }
+
+  # ---------------------------------------------------------------------- ECS
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    # Application logs may be needed for audits; they are kept when the stack is deleted.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings:
+        - { Name: containerInsights, Value: enabled }
+
+  BackendTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-backend"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: backend
+          Image: !Sub "sygna/sygna-hub:${BackendImageTag}"
+          Essential: true
+          PortMappings:
+            - ContainerPort: 80
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref "AWS::Region"
+              awslogs-stream-prefix: backend
+          Environment:
+            - { Name: PORT, Value: "80" }
+            - { Name: DB_DRIVER, Value: postgres }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_PORT, Value: "5432" }
+            - { Name: DB_NAME, Value: db }
+            - { Name: ADMIN_ACCOUNT, Value: !Ref AdminAccount }
+            - { Name: VASP_CODE, Value: !Ref VaspCode }
+            - { Name: ALLOW_ORIGINS, Value: !Sub "[https://${FrontendDomain}]" }
+            - { Name: CALLBACK_HOST, Value: !Sub "https://${BackendDomain}" }
+            - { Name: ACCESS_TOKEN_EXPIRES_IN_SECONDS, Value: "14400" }
+            - !If [HasEmail, { Name: EMAIL_HOST, Value: !Ref EmailHost }, !Ref "AWS::NoValue"]
+            - !If [HasEmail, { Name: EMAIL_ACCOUNT, Value: !Ref EmailAccount }, !Ref "AWS::NoValue"]
+            - !If [HasEmail, { Name: EMAIL_FROM_EMAIL, Value: !Ref EmailFromEmail }, !Ref "AWS::NoValue"]
+            - !If [HasEmail, { Name: EMAIL_DISPLAY_NAME, Value: !Ref EmailDisplayName }, !Ref "AWS::NoValue"]
+          Secrets:
+            - { Name: DB_USER, ValueFrom: !Sub "${DbSecret}:username::" }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub "${DbSecret}:password::" }
+            - { Name: JWT_SECRET, ValueFrom: !Ref JwtSecret }
+            - { Name: DATA_ENCRYPTION_KEY, ValueFrom: !Ref DataEncryptionKeySecret }
+            - { Name: LICENSE_KEY, ValueFrom: !Ref LicenseKeySecret }
+            - { Name: ADMIN_PASSWORD, ValueFrom: !Ref AdminPasswordSecret }
+            - !If [HasEmail, { Name: EMAIL_PASSWORD, ValueFrom: !Ref EmailPasswordSecret }, !Ref "AWS::NoValue"]
+
+  FrontendTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-frontend"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "256"
+      Memory: "512"
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: frontend
+          Image: !Sub "sygna/sygna-hub-console:${FrontendImageTag}"
+          Essential: true
+          PortMappings:
+            - ContainerPort: 80
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref "AWS::Region"
+              awslogs-stream-prefix: frontend
+          Environment:
+            - { Name: BACKEND_API_URL, Value: !Sub "https://${BackendDomain}/v1" }
+
+  # ------------------------------------------------------------ load balancer
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets: !Ref SubnetIds
+      SecurityGroups: [!Ref AlbSecurityGroup]
+      LoadBalancerAttributes:
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: "true" }
+  BackendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      Protocol: HTTP
+      Port: 80
+      TargetType: ip
+      HealthCheckPath: /v1/
+      Matcher: { HttpCode: "200-299" }
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 5
+  FrontendTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref VpcId
+      Protocol: HTTP
+      Port: 80
+      TargetType: ip
+      HealthCheckPath: /
+      Matcher: { HttpCode: "200-299" }
+      HealthCheckIntervalSeconds: 30
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 5
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Protocol: HTTP
+      Port: 80
+      DefaultActions:
+        - Type: redirect
+          RedirectConfig: { Protocol: HTTPS, Port: "443", StatusCode: HTTP_301 }
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Protocol: HTTPS
+      Port: 443
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates:
+        - CertificateArn: !Ref CertificateArn
+      DefaultActions:
+        - Type: fixed-response
+          FixedResponseConfig: { StatusCode: "404", ContentType: text/plain, MessageBody: not found }
+  BackendRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 10
+      Conditions:
+        - { Field: host-header, Values: [!Ref BackendDomain] }
+      Actions:
+        - { Type: forward, TargetGroupArn: !Ref BackendTargetGroup }
+  FrontendRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HttpsListener
+      Priority: 20
+      Conditions:
+        - { Field: host-header, Values: [!Ref FrontendDomain] }
+        - Field: source-ip
+          SourceIpConfig:
+            Values: [!Ref ConsoleAllowedCidr]
+      Actions:
+        - { Type: forward, TargetGroupArn: !Ref FrontendTargetGroup }
+
+  # ----------------------------------------------------------------- services
+  BackendService:
+    Type: AWS::ECS::Service
+    DependsOn: [BackendRule]
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      TaskDefinition: !Ref BackendTaskDefinition
+      HealthCheckGracePeriodSeconds: 180
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref TaskSecurityGroup]
+      LoadBalancers:
+        - { ContainerName: backend, ContainerPort: 80, TargetGroupArn: !Ref BackendTargetGroup }
+  FrontendService:
+    Type: AWS::ECS::Service
+    DependsOn: [FrontendRule]
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      DesiredCount: 1
+      TaskDefinition: !Ref FrontendTaskDefinition
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: !Ref SubnetIds
+          SecurityGroups: [!Ref TaskSecurityGroup]
+      LoadBalancers:
+        - { ContainerName: frontend, ContainerPort: 80, TargetGroupArn: !Ref FrontendTargetGroup }
+
+Outputs:
+  LoadBalancerDnsName:
+    Description: Create DNS records (CNAME or alias) from FrontendDomain and BackendDomain to this name.
+    Value: !GetAtt LoadBalancer.DNSName
+  ConsoleUrl:
+    Value: !Sub "https://${FrontendDomain}"
+  CallbackHost:
+    Description: Value Hub uses as callback_host; Sygna Bridge must be able to reach it.
+    Value: !Sub "https://${BackendDomain}"
+  HealthCheckCommand:
+    Value: !Sub "bash scripts/healthcheck.sh --backend https://${BackendDomain}/v1 --frontend https://${FrontendDomain} --callback https://${BackendDomain}"
+  DataEncryptionKeySecretArn:
+    Description: BACK UP the value of this secret; it cannot be recovered if lost.
+    Value: !Ref DataEncryptionKeySecret
